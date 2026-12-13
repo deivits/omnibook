@@ -104,14 +104,19 @@ fn render_hero_header(
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new("OmniBook").size(30.0).strong());
+            ui.label(
+                RichText::new("OmniBook")
+                    .size(30.0)
+                    .strong()
+                    .color(pal.text),
+            );
             ui.label(
                 RichText::new("Biblioteca virtual 3D · 20 formatos compatibles")
                     .size(13.0)
                     .color(pal.muted),
             );
         });
-        ui.add_space(18.0);
+        ui.add_space(14.0);
         let load_btn = egui::Button::new(
             RichText::new(" + Cargar libros... ")
                 .size(14.0)
@@ -127,22 +132,30 @@ fn render_hero_header(
                 .size(12.0)
                 .color(pal.muted),
         );
-
-        if !library.recent.is_empty() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{} libros", library.recent.len()))
-                        .size(12.0)
-                        .color(pal.muted),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(filter)
-                        .desired_width(190.0)
-                        .hint_text("Filtrar libros..."),
-                );
-            });
-        }
     });
+    if !library.recent.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(filter)
+                    .desired_width(220.0)
+                    .hint_text("Filtrar por título, autor o formato..."),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{} {}",
+                    library.recent.len(),
+                    if library.recent.len() == 1 {
+                        "libro en estantería"
+                    } else {
+                        "libros en estantería"
+                    }
+                ))
+                .size(12.0)
+                .color(pal.muted),
+            );
+        });
+    }
     ui.add_space(8.0);
     ui.separator();
 }
@@ -232,7 +245,7 @@ fn render_shelf_row(
 ) {
     let avail_w = ui.available_width().max(320.0);
     let slot_w = (avail_w / cols as f32).min(220.0);
-    let row_h = 266.0;
+    let row_h = 276.0;
     let (row_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::hover());
     let shelf_top_y = row_rect.top() + 198.0;
     paint_shelf_plank(
@@ -268,9 +281,9 @@ fn render_shelf_row(
 fn render_formats_footer(ui: &mut Ui, pal: ThemePalette, show_formats: &mut bool) {
     ui.separator();
     let label = if *show_formats {
-        "Ocultar los 20 formatos compatibles ▲"
+        "Ocultar los 20 formatos compatibles (-)"
     } else {
-        "Ver los 20 formatos compatibles ▼"
+        "Ver los 20 formatos compatibles (+)"
     };
     if ui
         .button(RichText::new(label).size(12.0).color(pal.muted))

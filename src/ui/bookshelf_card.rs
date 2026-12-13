@@ -211,7 +211,7 @@ pub(crate) fn paint_3d_book_card(
         );
     }
 
-    let label_y = base_bottom_y + 28.0;
+    let label_y = base_bottom_y + 33.0;
     p.text(
         Pos2::new(cell.center().x, label_y),
         Align2::CENTER_TOP,

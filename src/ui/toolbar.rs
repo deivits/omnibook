@@ -60,7 +60,12 @@ impl OmniBookApp {
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if self.screen == AppScreen::Home {
-                        ui.label(RichText::new("OmniBook").strong().size(15.0));
+                        ui.label(
+                            RichText::new("OmniBook")
+                                .strong()
+                                .size(15.0)
+                                .color(pal.text),
+                        );
                         ui.separator();
                         if ui
                             .button("+ Cargar libros")
@@ -69,7 +74,7 @@ impl OmniBookApp {
                         {
                             self.spawn_file_picker(false);
                         }
-                        self.render_path_bar(ui, 240.0);
+                        self.render_path_bar(ui, 210.0);
                         ui.separator();
                         self.render_theme_combo(ui);
                         return;
@@ -83,7 +88,7 @@ impl OmniBookApp {
                         self.sidebar_open = !self.sidebar_open;
                     }
                     if ui
-                        .button("← Biblioteca")
+                        .button("« Biblioteca")
                         .on_hover_text("Volver a la estantería 3D (Esc)")
                         .clicked()
                     {
@@ -96,7 +101,7 @@ impl OmniBookApp {
                     {
                         self.spawn_file_picker(true);
                     }
-                    self.render_path_bar(ui, 210.0);
+                    self.render_path_bar(ui, 145.0);
 
                     if let Some(book) = self.book.clone() {
                         ui.separator();

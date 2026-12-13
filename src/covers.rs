@@ -52,6 +52,12 @@ pub fn load_cached_cover_png(cache_dir: &Path, book_path: &Path) -> Option<PageI
 
 /// Opens a book, builds its excerpt/page summary, and extracts/caches its cover thumbnail.
 pub fn extract_book_cover(book_path: &Path, cache_dir: &Path) -> Result<CoverSummary, BookError> {
+    if is_pdf_path(book_path) {
+        if let Some(summary) = extract_pdf_cover_fast(book_path, cache_dir)? {
+            return Ok(summary);
+        }
+    }
+
     let book = open_book(book_path)?;
     let first_page_excerpt = build_excerpt(&book);
     let total_pages = if !book.visual_pages.is_empty() {
@@ -76,6 +82,90 @@ pub fn extract_book_cover(book_path: &Path, cache_dir: &Path) -> Result<CoverSum
         total_pages,
         cover_image,
     })
+}
+
+fn is_pdf_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+fn extract_pdf_cover_fast(
+    book_path: &Path,
+    cache_dir: &Path,
+) -> Result<Option<CoverSummary>, BookError> {
+    if !book_path.is_file() {
+        return Err(BookError::Io {
+            path: book_path.to_path_buf(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "archivo no encontrado"),
+        });
+    }
+    let cache_path = cover_cache_path(cache_dir, book_path);
+    let cover_image = if is_cache_fresh(&cache_path, book_path) {
+        load_cached_cover_png(cache_dir, book_path)
+    } else {
+        let src = crate::model::VisualPageSource::PdfPage {
+            path: book_path.to_path_buf(),
+            page_number: 1,
+        };
+        let Ok(raw) = render_visual_page(&src, 72) else {
+            return Ok(None);
+        };
+        let Some(thumb) = downscale_cover(&raw) else {
+            return Ok(None);
+        };
+        let _ = write_png_atomic(&cache_path, &thumb);
+        Some(thumb)
+    };
+    let Some(cover_image) = cover_image else {
+        return Ok(None);
+    };
+    let (title, author, total_pages) = read_pdfinfo_summary(book_path);
+    let fallback = book_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Sin título")
+        .to_owned();
+    Ok(Some(CoverSummary {
+        title: title.unwrap_or(fallback),
+        author,
+        format_ext: "pdf".to_owned(),
+        first_page_excerpt: String::new(),
+        total_pages,
+        cover_image: Some(cover_image),
+    }))
+}
+
+fn read_pdfinfo_summary(path: &Path) -> (Option<String>, Option<String>, usize) {
+    let Ok(out) = std::process::Command::new("pdfinfo").arg(path).output() else {
+        return (None, None, 1);
+    };
+    if !out.status.success() {
+        return (None, None, 1);
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut title = None;
+    let mut author = None;
+    let mut pages = 1usize;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Title:") {
+            let v = rest.trim();
+            if !v.is_empty() {
+                title = Some(v.to_owned());
+            }
+        } else if let Some(rest) = line.strip_prefix("Author:") {
+            let v = rest.trim();
+            if !v.is_empty() {
+                author = Some(v.to_owned());
+            }
+        } else if let Some(rest) = line.strip_prefix("Pages:") {
+            if let Ok(n) = rest.trim().parse::<usize>() {
+                pages = n.max(1);
+            }
+        }
+    }
+    (title, author, pages)
 }
 
 fn build_excerpt(book: &Book) -> String {

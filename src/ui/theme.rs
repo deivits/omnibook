@@ -113,9 +113,9 @@ pub fn apply_theme(ctx: &egui::Context, theme: ReaderTheme) {
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.hovered.corner_radius = r;
 
-    visuals.widgets.active.bg_fill = pal.accent;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.active.bg_fill = pal.accent_soft;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, pal.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.active.corner_radius = r;
 
     ctx.set_visuals(visuals);

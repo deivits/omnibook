@@ -145,7 +145,7 @@ fn render_reflow(
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(ch_idx > 0, egui::Button::new("← Capítulo anterior"))
+                    .add_enabled(ch_idx > 0, egui::Button::new("« Capítulo anterior"))
                     .clicked()
                 {
                     action = Some(ReaderAction::GoChapter(ch_idx - 1));
@@ -157,7 +157,7 @@ fn render_reflow(
                 if ui
                     .add_enabled(
                         ch_idx + 1 < book.chapters.len(),
-                        egui::Button::new("Siguiente capítulo →"),
+                        egui::Button::new("Siguiente capítulo »"),
                     )
                     .clicked()
                 {
@@ -315,14 +315,14 @@ fn render_visual(
 
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(pg_idx > 0, egui::Button::new("← Anterior"))
+            .add_enabled(pg_idx > 0, egui::Button::new("« Anterior"))
             .clicked()
         {
             action = Some(ReaderAction::GoPage(pg_idx - 1));
         }
         ui.label(RichText::new(format!("Página {} / {}", pg_idx + 1, total)).strong());
         if ui
-            .add_enabled(pg_idx + 1 < total, egui::Button::new("Siguiente →"))
+            .add_enabled(pg_idx + 1 < total, egui::Button::new("Siguiente »"))
             .clicked()
         {
             action = Some(ReaderAction::GoPage(pg_idx + 1));

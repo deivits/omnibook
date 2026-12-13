@@ -161,7 +161,7 @@ pub fn render_virtual_book(
     if total_sp == 0 {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new("Este libro no contiene páginas visibles.").color(pal.muted));
-            if ui.button("← Volver a la biblioteca").clicked() {
+            if ui.button("« Volver a la biblioteca").clicked() {
                 action = Some(VirtualBookAction::BackToShelf);
             }
         });
@@ -349,7 +349,7 @@ fn render_bottom_nav(
         if ui
             .add_enabled(
                 state.spread_index > 0,
-                egui::Button::new("← Página anterior"),
+                egui::Button::new("« Página anterior"),
             )
             .clicked()
         {
@@ -383,7 +383,7 @@ fn render_bottom_nav(
         if ui
             .add_enabled(
                 state.spread_index + 1 < total_sp,
-                egui::Button::new("Siguiente página →"),
+                egui::Button::new("Siguiente página »"),
             )
             .clicked()
         {
