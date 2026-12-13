@@ -1,0 +1,234 @@
+use std::collections::HashMap;
+use std::io::Read;
+
+use flate2::read::DeflateDecoder;
+
+use crate::model::BookError;
+
+const EOCD_SIG: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
+const CD_SIG: [u8; 4] = [0x50, 0x4B, 0x01, 0x02];
+const LOCAL_SIG: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
+
+#[derive(Debug, Clone)]
+struct ZipEntryMeta {
+    name: String,
+    compression: u16,
+    compressed_size: usize,
+    local_header_offset: usize,
+}
+
+pub struct ZipArchive<'a> {
+    data: &'a [u8],
+    entries: Vec<ZipEntryMeta>,
+    by_name: HashMap<String, usize>,
+}
+
+pub fn is_zip_bytes(data: &[u8]) -> bool {
+    data.len() >= 4
+        && (data.starts_with(&LOCAL_SIG)
+            || data.starts_with(&EOCD_SIG)
+            || data.starts_with(&[0x50, 0x4B, 0x07, 0x08]))
+}
+
+impl<'a> ZipArchive<'a> {
+    pub fn parse(data: &'a [u8], format_label: &'static str) -> Result<Self, BookError> {
+        let eocd_pos = find_eocd(data).ok_or_else(|| BookError::CorruptArchive {
+            format: format_label,
+            detail: "no se encontró el registro EOCD del archivo ZIP".to_owned(),
+        })?;
+
+        let cd_entries = read_u16_le(data, eocd_pos + 10) as usize;
+        let cd_size = read_u32_le(data, eocd_pos + 12) as usize;
+        let cd_offset = read_u32_le(data, eocd_pos + 16) as usize;
+
+        if cd_offset.saturating_add(cd_size) > data.len() {
+            return Err(BookError::CorruptArchive {
+                format: format_label,
+                detail: "directorio central ZIP fuera de rango".to_owned(),
+            });
+        }
+
+        let mut entries = Vec::with_capacity(cd_entries);
+        let mut by_name = HashMap::with_capacity(cd_entries);
+        let mut pos = cd_offset;
+        let cd_end = cd_offset + cd_size;
+
+        while pos + 46 <= cd_end {
+            if data[pos..pos + 4] != CD_SIG {
+                break;
+            }
+            let compression = read_u16_le(data, pos + 10);
+            let mut compressed_size = read_u32_le(data, pos + 20) as usize;
+            let name_len = read_u16_le(data, pos + 28) as usize;
+            let extra_len = read_u16_le(data, pos + 30) as usize;
+            let comment_len = read_u16_le(data, pos + 32) as usize;
+            let mut local_header_offset = read_u32_le(data, pos + 42) as usize;
+
+            let name_start = pos + 46;
+            let name_end = name_start + name_len;
+            let extra_end = name_end + extra_len;
+            let next_pos = extra_end + comment_len;
+            if next_pos > cd_end {
+                return Err(BookError::CorruptArchive {
+                    format: format_label,
+                    detail: "entrada truncada en directorio central ZIP".to_owned(),
+                });
+            }
+
+            if compressed_size == u32::MAX as usize || local_header_offset == u32::MAX as usize {
+                parse_zip64_extra(
+                    &data[name_end..extra_end],
+                    &mut compressed_size,
+                    &mut local_header_offset,
+                );
+            }
+
+            let name = String::from_utf8_lossy(&data[name_start..name_end]).into_owned();
+            let idx = entries.len();
+            by_name.insert(name.clone(), idx);
+            entries.push(ZipEntryMeta {
+                name,
+                compression,
+                compressed_size,
+                local_header_offset,
+            });
+            pos = next_pos;
+        }
+
+        Ok(Self {
+            data,
+            entries,
+            by_name,
+        })
+    }
+
+    pub fn entry_names(&self) -> Vec<&str> {
+        self.entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    pub fn read_entry(&self, name: &str, format_label: &'static str) -> Result<Vec<u8>, BookError> {
+        let normalized = name.trim_start_matches("./").trim_start_matches('/');
+        let idx = self
+            .by_name
+            .get(name)
+            .or_else(|| self.by_name.get(normalized))
+            .copied()
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .position(|e| e.name.eq_ignore_ascii_case(normalized))
+            })
+            .ok_or_else(|| BookError::CorruptArchive {
+                format: format_label,
+                detail: format!("falta la entrada '{name}' en el ZIP"),
+            })?;
+
+        let entry = &self.entries[idx];
+        let loc = entry.local_header_offset;
+        if loc + 30 > self.data.len() || self.data[loc..loc + 4] != LOCAL_SIG {
+            return Err(BookError::CorruptArchive {
+                format: format_label,
+                detail: format!("cabecera local ZIP inválida para '{}'", entry.name),
+            });
+        }
+        let local_name_len = read_u16_le(self.data, loc + 26) as usize;
+        let local_extra_len = read_u16_le(self.data, loc + 28) as usize;
+        let payload_start = loc + 30 + local_name_len + local_extra_len;
+        let payload_end = payload_start.saturating_add(entry.compressed_size);
+        if payload_end > self.data.len() {
+            return Err(BookError::CorruptArchive {
+                format: format_label,
+                detail: format!("contenido comprimido truncado para '{}'", entry.name),
+            });
+        }
+
+        let payload = &self.data[payload_start..payload_end];
+        match entry.compression {
+            0 => Ok(payload.to_vec()),
+            8 => {
+                let mut decoder = DeflateDecoder::new(payload);
+                let mut out = Vec::new();
+                decoder
+                    .read_to_end(&mut out)
+                    .map_err(|err| BookError::CorruptArchive {
+                        format: format_label,
+                        detail: format!("fallo deflate en '{}': {err}", entry.name),
+                    })?;
+                Ok(out)
+            }
+            method => Err(BookError::CorruptArchive {
+                format: format_label,
+                detail: format!(
+                    "método de compresión ZIP no soportado ({method}) en '{}'",
+                    entry.name
+                ),
+            }),
+        }
+    }
+}
+
+fn find_eocd(data: &[u8]) -> Option<usize> {
+    if data.len() < 22 {
+        return None;
+    }
+    let min_pos = data.len().saturating_sub(65_557);
+    let mut pos = data.len() - 22;
+    loop {
+        if data[pos..pos + 4] == EOCD_SIG {
+            let comment_len = read_u16_le(data, pos + 20) as usize;
+            if pos + 22 + comment_len == data.len() {
+                return Some(pos);
+            }
+        }
+        if pos == min_pos {
+            return None;
+        }
+        pos -= 1;
+    }
+}
+
+fn parse_zip64_extra(extra: &[u8], compressed_size: &mut usize, local_offset: &mut usize) {
+    let mut i = 0;
+    while i + 4 <= extra.len() {
+        let header_id = read_u16_le(extra, i);
+        let size = read_u16_le(extra, i + 2) as usize;
+        let body_start = i + 4;
+        let body_end = body_start + size;
+        if body_end > extra.len() {
+            break;
+        }
+        if header_id == 0x0001 {
+            let body = &extra[body_start..body_end];
+            let mut cursor = 0;
+            if body.len() >= cursor + 8 {
+                cursor += 8;
+            }
+            if *compressed_size == u32::MAX as usize && body.len() >= cursor + 8 {
+                *compressed_size =
+                    u64::from_le_bytes(body[cursor..cursor + 8].try_into().unwrap_or([0; 8]))
+                        as usize;
+                cursor += 8;
+            }
+            if *local_offset == u32::MAX as usize && body.len() >= cursor + 8 {
+                *local_offset =
+                    u64::from_le_bytes(body[cursor..cursor + 8].try_into().unwrap_or([0; 8]))
+                        as usize;
+            }
+            break;
+        }
+        i = body_end;
+    }
+}
+
+fn read_u16_le(data: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([data[offset], data[offset + 1]])
+}
+
+fn read_u32_le(data: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        data[offset],
+        data[offset + 1],
+        data[offset + 2],
+        data[offset + 3],
+    ])
+}
