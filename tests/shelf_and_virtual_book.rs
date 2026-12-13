@@ -7,9 +7,16 @@ use omnibook::covers::{
 };
 use omnibook::formats::{open_book, render_visual_page};
 use omnibook::library::LibraryState;
-use omnibook::model::{Block, Book, BookFormat, BookMetadata, Chapter, ViewMode};
+use omnibook::model::{
+    Block, Book, BookFormat, BookMetadata, Chapter, PageImage, ViewMode, VisualPageRef,
+    VisualPageSource,
+};
+use omnibook::ui::page_cache::{
+    PageTextureCache, MAX_CACHED_COVERS, MAX_CACHED_PAGES, MAX_CACHED_SPREAD_PAGES,
+};
 use omnibook::ui::page_flip::{compute_leaf_columns, FlipDirection, FlipEvent, PageFlipState};
 use omnibook::ui::paginator::{page_to_spread, paginate_book, spread_pages, total_spreads};
+use omnibook::ui::virtual_book::VirtualBookState;
 
 use fixtures::binary_books::make_pdf;
 use fixtures::{build_zip, make_cbz, tiny_png, TempWorkDir};
@@ -396,4 +403,42 @@ fn leaf_strip_geometry_interpolates_from_right_edge_to_left_edge_with_lift() {
     assert!((b_cols1.last().unwrap().x1 - (spine_x + page_w)).abs() < 1.0);
     assert!(b_cols1.first().unwrap().u0.abs() < 0.01);
     assert!((b_cols1.last().unwrap().u1 - 1.0).abs() < 0.01);
+}
+
+#[test]
+fn page_cache_keeps_covers_on_book_clear_and_virtual_state_routes_modes() {
+    assert_eq!(
+        (MAX_CACHED_PAGES, MAX_CACHED_SPREAD_PAGES, MAX_CACHED_COVERS),
+        (3, 6, 24)
+    );
+    let ctx = egui::Context::default();
+    let mut cache = PageTextureCache::new();
+    let img = PageImage {
+        width: 4,
+        height: 6,
+        rgba: vec![200; 96],
+    };
+    assert!(cache.insert_cover(&ctx, "book_a.pdf", &img).is_some());
+    let src = VisualPageSource::InMemory(img);
+    let (_, sz) = cache.get_or_load_spread_page(&ctx, 0, &src, 72).unwrap();
+    assert_eq!(sz, [4, 6]);
+    for i in 1..=MAX_CACHED_SPREAD_PAGES + 1 {
+        assert!(cache.get_or_load_spread_page(&ctx, i, &src, 72).is_ok());
+    }
+    cache.clear_book_textures();
+    assert!(cache.get_cover("book_a.pdf").is_some());
+
+    let mut book = open_book(&TempWorkDir::new("vb_cbz").write("a.cbz", &make_cbz())).unwrap();
+    book.visual_pages.push(VisualPageRef {
+        label: "2".into(),
+        source: src,
+    });
+    assert!(VirtualBookState::uses_visual_spreads(&book));
+    let mut vb = VirtualBookState::new();
+    vb.reset_for_book(1);
+    assert_eq!((vb.spread_index, vb.current_total_spreads(&book)), (1, 2));
+    vb.start_flip(FlipDirection::Forward, 2);
+    assert!(!vb.flip.is_active());
+    vb.start_flip(FlipDirection::Backward, 2);
+    assert!(vb.flip.is_active());
 }

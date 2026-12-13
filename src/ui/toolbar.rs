@@ -5,7 +5,8 @@ use egui::{Key, RichText, Stroke};
 use crate::library::ReaderTheme;
 use crate::model::{Book, SearchHit, ViewMode};
 use crate::ui::theme::{theme_label, ThemePalette};
-use crate::ui::OmniBookApp;
+use crate::ui::virtual_book::VirtualBookState;
+use crate::ui::{AppScreen, OmniBookApp};
 
 #[derive(Debug, Default)]
 pub struct SearchState {
@@ -58,6 +59,22 @@ impl OmniBookApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    if self.screen == AppScreen::Home {
+                        ui.label(RichText::new("OmniBook").strong().size(15.0));
+                        ui.separator();
+                        if ui
+                            .button("+ Cargar libros")
+                            .on_hover_text("Agregar libros a la estantería (Ctrl+O)")
+                            .clicked()
+                        {
+                            self.spawn_file_picker(false);
+                        }
+                        self.render_path_bar(ui, 240.0);
+                        ui.separator();
+                        self.render_theme_combo(ui);
+                        return;
+                    }
+
                     if ui
                         .button("☰")
                         .on_hover_text("Mostrar/ocultar panel")
@@ -66,51 +83,46 @@ impl OmniBookApp {
                         self.sidebar_open = !self.sidebar_open;
                     }
                     if ui
+                        .button("← Biblioteca")
+                        .on_hover_text("Volver a la estantería 3D (Esc)")
+                        .clicked()
+                    {
+                        self.screen = AppScreen::Home;
+                    }
+                    if ui
                         .button("Abrir")
                         .on_hover_text("Abrir archivo (Ctrl+O)")
                         .clicked()
                     {
-                        self.spawn_file_picker();
+                        self.spawn_file_picker(true);
                     }
-                    let path_edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.path_input)
-                            .desired_width(230.0)
-                            .hint_text("Ruta de archivo..."),
-                    );
-                    let enter = path_edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if (ui.button("Ir").clicked() || enter) && !self.path_input.trim().is_empty() {
-                        let p = PathBuf::from(self.path_input.trim());
-                        self.open_book_path(&p);
-                    }
+                    self.render_path_bar(ui, 210.0);
 
-                    if let Some(book) = &self.book {
-                        if !book.chapters.is_empty() && !book.visual_pages.is_empty() {
-                            ui.separator();
+                    if let Some(book) = self.book.clone() {
+                        ui.separator();
+                        let prev_mode = self.view_mode;
+                        ui.selectable_value(&mut self.view_mode, ViewMode::VirtualBook, "Libro 3D");
+                        if !book.chapters.is_empty() {
                             ui.selectable_value(&mut self.view_mode, ViewMode::ReflowText, "Texto");
+                        }
+                        if !book.visual_pages.is_empty() {
                             ui.selectable_value(
                                 &mut self.view_mode,
                                 ViewMode::VisualPages,
                                 "Páginas",
                             );
                         }
+                        if prev_mode != self.view_mode && self.view_mode == ViewMode::VirtualBook {
+                            if VirtualBookState::uses_visual_spreads(&book) {
+                                self.virtual_book.sync_to_page(self.page_index);
+                            } else {
+                                self.virtual_book.sync_to_chapter(self.chapter_index);
+                            }
+                        }
                     }
 
                     ui.separator();
-                    let prev_theme = self.library.theme;
-                    egui::ComboBox::from_id_salt("theme_select")
-                        .selected_text(theme_label(self.library.theme))
-                        .show_ui(ui, |ui| {
-                            for t in [
-                                ReaderTheme::Paper,
-                                ReaderTheme::Sepia,
-                                ReaderTheme::Obsidian,
-                            ] {
-                                ui.selectable_value(&mut self.library.theme, t, theme_label(t));
-                            }
-                        });
-                    if self.library.theme != prev_theme {
-                        let _ = self.library.save_default();
-                    }
+                    self.render_theme_combo(ui);
 
                     if ui.button("A−").clicked() {
                         self.adjust_scale(-1.0);
@@ -144,12 +156,43 @@ impl OmniBookApp {
                     }
                 });
 
-                if self.search.open {
+                if self.screen == AppScreen::Reader && self.search.open {
                     if let Some(book) = self.book.clone() {
                         self.render_search_bar(ui, pal, &book);
                     }
                 }
             });
+    }
+
+    fn render_path_bar(&mut self, ui: &mut egui::Ui, width: f32) {
+        let path_edit = ui.add(
+            egui::TextEdit::singleline(&mut self.path_input)
+                .desired_width(width)
+                .hint_text("Ruta de archivo..."),
+        );
+        let enter = path_edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if (ui.button("Ir").clicked() || enter) && !self.path_input.trim().is_empty() {
+            let p = PathBuf::from(self.path_input.trim());
+            self.open_book_path(&p);
+        }
+    }
+
+    fn render_theme_combo(&mut self, ui: &mut egui::Ui) {
+        let prev_theme = self.library.theme;
+        egui::ComboBox::from_id_salt("theme_select")
+            .selected_text(theme_label(self.library.theme))
+            .show_ui(ui, |ui| {
+                for t in [
+                    ReaderTheme::Paper,
+                    ReaderTheme::Sepia,
+                    ReaderTheme::Obsidian,
+                ] {
+                    ui.selectable_value(&mut self.library.theme, t, theme_label(t));
+                }
+            });
+        if self.library.theme != prev_theme {
+            let _ = self.library.save_default();
+        }
     }
 
     fn render_search_bar(&mut self, ui: &mut egui::Ui, pal: ThemePalette, book: &Book) {

@@ -5,6 +5,7 @@ use egui::{Color32, RichText, ScrollArea, Ui};
 use crate::library::LibraryState;
 use crate::model::{Book, BookFormat, ViewMode};
 use crate::ui::theme::ThemePalette;
+use crate::ui::virtual_book::VirtualBookState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarTab {
@@ -127,51 +128,54 @@ fn render_contents_tab(
     ui.add_space(10.0);
     let mut action = None;
 
-    match view_mode {
-        ViewMode::ReflowText | ViewMode::VirtualBook => {
-            ui.label(
-                RichText::new("Capítulos")
-                    .strong()
-                    .color(pal.muted)
-                    .size(12.0),
-            );
-            ui.add_space(4.0);
-            if book.chapters.is_empty() {
-                ui.label(RichText::new("Sin capítulos de texto.").color(pal.muted));
-            }
-            for (idx, chapter) in book.chapters.iter().enumerate() {
-                let selected = idx == chapter_index;
-                let title = if chapter.title.trim().is_empty() {
-                    format!("Capítulo {}", idx + 1)
-                } else {
-                    format!("{}. {}", idx + 1, chapter.title)
-                };
-                if ui.selectable_label(selected, title).clicked() {
-                    action = Some(SidebarAction::SelectChapter(idx));
-                }
+    let show_visual_pages = match view_mode {
+        ViewMode::VisualPages => true,
+        ViewMode::VirtualBook => VirtualBookState::uses_visual_spreads(book),
+        ViewMode::ReflowText => false,
+    };
+
+    if !show_visual_pages {
+        ui.label(
+            RichText::new("Capítulos")
+                .strong()
+                .color(pal.muted)
+                .size(12.0),
+        );
+        ui.add_space(4.0);
+        if book.chapters.is_empty() {
+            ui.label(RichText::new("Sin capítulos de texto.").color(pal.muted));
+        }
+        for (idx, chapter) in book.chapters.iter().enumerate() {
+            let selected = idx == chapter_index;
+            let title = if chapter.title.trim().is_empty() {
+                format!("Capítulo {}", idx + 1)
+            } else {
+                format!("{}. {}", idx + 1, chapter.title)
+            };
+            if ui.selectable_label(selected, title).clicked() {
+                action = Some(SidebarAction::SelectChapter(idx));
             }
         }
-        ViewMode::VisualPages => {
-            ui.label(
-                RichText::new("Páginas visuales")
-                    .strong()
-                    .color(pal.muted)
-                    .size(12.0),
-            );
-            ui.add_space(4.0);
-            if book.visual_pages.is_empty() {
-                ui.label(RichText::new("Sin páginas visuales.").color(pal.muted));
-            }
-            for (idx, page) in book.visual_pages.iter().enumerate() {
-                let selected = idx == page_index;
-                let label = if page.label.trim().is_empty() {
-                    format!("Página {}", idx + 1)
-                } else {
-                    page.label.clone()
-                };
-                if ui.selectable_label(selected, label).clicked() {
-                    action = Some(SidebarAction::SelectPage(idx));
-                }
+    } else {
+        ui.label(
+            RichText::new("Páginas visuales")
+                .strong()
+                .color(pal.muted)
+                .size(12.0),
+        );
+        ui.add_space(4.0);
+        if book.visual_pages.is_empty() {
+            ui.label(RichText::new("Sin páginas visuales.").color(pal.muted));
+        }
+        for (idx, page) in book.visual_pages.iter().enumerate() {
+            let selected = idx == page_index;
+            let label = if page.label.trim().is_empty() {
+                format!("Página {}", idx + 1)
+            } else {
+                page.label.clone()
+            };
+            if ui.selectable_label(selected, label).clicked() {
+                action = Some(SidebarAction::SelectPage(idx));
             }
         }
     }

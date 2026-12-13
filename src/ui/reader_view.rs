@@ -1,24 +1,22 @@
-use std::path::PathBuf;
-
 use egui::{Align, Color32, FontId, RichText, ScrollArea, Stroke, Ui};
 
-use crate::library::LibraryState;
+use crate::library::ReaderTheme;
 use crate::model::{Block, Book, SearchHit, ViewMode};
 use crate::ui::page_cache::PageTextureCache;
 use crate::ui::theme::ThemePalette;
-use crate::ui::welcome_view::render_welcome;
+use crate::ui::virtual_book::{render_virtual_book, VirtualBookAction, VirtualBookState};
 
 #[derive(Debug, Clone)]
 pub enum ReaderAction {
-    PickFile,
-    OpenRecent(PathBuf),
     GoChapter(usize),
     GoPage(usize),
     SwitchToReflow,
+    VirtualBook(VirtualBookAction),
 }
 
 pub struct ReaderViewParams<'a> {
     pub pal: ThemePalette,
+    pub theme: ReaderTheme,
     pub book: Option<&'a Book>,
     pub view_mode: ViewMode,
     pub chapter_index: usize,
@@ -28,9 +26,9 @@ pub struct ReaderViewParams<'a> {
     pub fit_width: bool,
     pub search_query: &'a str,
     pub active_hit: Option<&'a SearchHit>,
-    pub library: &'a LibraryState,
     pub scroll_to_top: &'a mut bool,
     pub scroll_to_block: &'a mut Option<usize>,
+    pub virtual_book: &'a mut VirtualBookState,
 }
 
 pub fn render_reader_view(
@@ -40,16 +38,26 @@ pub fn render_reader_view(
     params: ReaderViewParams<'_>,
 ) -> Option<ReaderAction> {
     let Some(book) = params.book else {
-        return render_welcome(ui, params.pal, params.library);
+        ui.centered_and_justified(|ui| {
+            ui.label(RichText::new("Ningún libro abierto.").color(params.pal.muted));
+        });
+        return None;
     };
 
     match params.view_mode {
         ViewMode::ReflowText => render_reflow(ui, ctx, cache, book, params),
         ViewMode::VisualPages => render_visual(ui, ctx, cache, book, params),
-        ViewMode::VirtualBook if !book.chapters.is_empty() => {
-            render_reflow(ui, ctx, cache, book, params)
-        }
-        ViewMode::VirtualBook => render_visual(ui, ctx, cache, book, params),
+        ViewMode::VirtualBook => render_virtual_book(
+            ui,
+            ctx,
+            cache,
+            params.pal,
+            params.theme,
+            book,
+            params.font_size,
+            params.virtual_book,
+        )
+        .map(ReaderAction::VirtualBook),
     }
 }
 
