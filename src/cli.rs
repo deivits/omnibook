@@ -1,4 +1,8 @@
-use std::path::PathBuf;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+
+use crate::formats::{external_tool_status, open_book};
+use crate::model::{BookError, BookFormat, ViewMode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
@@ -27,7 +31,117 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, 
     }
 }
 
+pub fn format_help() -> String {
+    [
+        "OmniBook — Lector universal de libros digitales y documentos (20 formatos)",
+        "",
+        "Uso:",
+        "  omnibook [ARCHIVO]           Abre la interfaz gráfica (opcionalmente cargando ARCHIVO)",
+        "  omnibook --formats           Lista los 20 formatos soportados y herramientas del sistema",
+        "  omnibook --inspect <ARCHIVO> Muestra metadatos, capítulos y páginas del libro",
+        "  omnibook --dump-text <ARCHIVO> Extrae todo el texto plano del libro a stdout",
+        "  omnibook -h, --help          Muestra esta ayuda",
+    ]
+    .join("\n")
+}
+
+pub fn format_supported_list() -> String {
+    let mut out = String::from("Formatos soportados por OmniBook (20):\n");
+    for spec in BookFormat::all() {
+        let _ = writeln!(
+            out,
+            "  .{:<5} {:<20} [{}] — {}",
+            spec.extension, spec.label, spec.category, spec.engine
+        );
+    }
+    out.push_str("\nHerramientas externas del sistema:\n");
+    for (tool, available) in external_tool_status() {
+        let status = if available { "disponible" } else { "no encontrada" };
+        let _ = writeln!(out, "  {tool:<15} {status}");
+    }
+    out
+}
+
+pub fn inspect_book_report(path: &Path) -> Result<String, BookError> {
+    let book = open_book(path)?;
+    let spec = book.format.spec();
+    let mut out = String::new();
+    let _ = writeln!(out, "Archivo:      {}", book.source_path.display());
+    let _ = writeln!(
+        out,
+        "Formato:      .{} ({}) [{}]",
+        spec.extension, spec.label, spec.category
+    );
+    let _ = writeln!(out, "Motor:        {}", spec.engine);
+    let _ = writeln!(out, "Título:       {}", book.display_title());
+    if let Some(author) = &book.metadata.author {
+        let _ = writeln!(out, "Autor:        {author}");
+    }
+    if let Some(lang) = &book.metadata.language {
+        let _ = writeln!(out, "Idioma:       {lang}");
+    }
+    if let Some(publisher) = &book.metadata.publisher {
+        let _ = writeln!(out, "Editorial:    {publisher}");
+    }
+    let view = match book.preferred_view {
+        ViewMode::ReflowText => "Texto continuo (ReflowText)",
+        ViewMode::VisualPages => "Páginas visuales (VisualPages)",
+    };
+    let _ = writeln!(out, "Vista:        {view}");
+    let _ = writeln!(out, "Capítulos:    {}", book.chapters.len());
+    let _ = writeln!(out, "Palabras:     {}", book.total_words());
+    let _ = writeln!(out, "Págs. visual: {}", book.visual_pages.len());
+
+    if !book.chapters.is_empty() {
+        out.push_str("\nÍndice de capítulos:\n");
+        for (idx, chapter) in book.chapters.iter().enumerate() {
+            let _ = writeln!(out, "  {:>3}. {}", idx + 1, chapter.title);
+        }
+    }
+    if !book.warnings.is_empty() {
+        out.push_str("\nAvisos:\n");
+        for warning in &book.warnings {
+            let _ = writeln!(out, "  - {warning}");
+        }
+    }
+    Ok(out)
+}
+
+pub fn dump_book_text(path: &Path) -> Result<String, BookError> {
+    let book = open_book(path)?;
+    Ok(book.full_plain_text())
+}
+
 pub fn run_cli(action: CliAction) -> i32 {
-    let _ = action;
-    0
+    match action {
+        CliAction::ShowHelp => {
+            println!("{}", format_help());
+            0
+        }
+        CliAction::ListFormats => {
+            print!("{}", format_supported_list());
+            0
+        }
+        CliAction::Inspect(path) => match inspect_book_report(&path) {
+            Ok(report) => {
+                print!("{report}");
+                0
+            }
+            Err(err) => {
+                eprintln!("Error al inspeccionar '{}': {err}", path.display());
+                1
+            }
+        },
+        CliAction::DumpText(path) => match dump_book_text(&path) {
+            Ok(text) => {
+                println!("{text}");
+                0
+            }
+            Err(err) => {
+                eprintln!("Error al extraer texto de '{}': {err}", path.display());
+                1
+            }
+        },
+        CliAction::LaunchGui(_) => 0,
+    }
 }
