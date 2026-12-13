@@ -46,6 +46,10 @@ pub fn render_reader_view(
     match params.view_mode {
         ViewMode::ReflowText => render_reflow(ui, ctx, cache, book, params),
         ViewMode::VisualPages => render_visual(ui, ctx, cache, book, params),
+        ViewMode::VirtualBook if !book.chapters.is_empty() => {
+            render_reflow(ui, ctx, cache, book, params)
+        }
+        ViewMode::VirtualBook => render_visual(ui, ctx, cache, book, params),
     }
 }
 

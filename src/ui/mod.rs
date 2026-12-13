@@ -1,4 +1,6 @@
 pub mod page_cache;
+pub mod page_flip;
+pub mod paginator;
 pub mod reader_view;
 pub mod sidebar;
 pub mod theme;
@@ -195,7 +197,7 @@ impl OmniBookApp {
     pub(crate) fn toggle_current_bookmark(&mut self) {
         let Some(book) = &self.book else { return };
         let label = match self.view_mode {
-            ViewMode::ReflowText => book
+            ViewMode::ReflowText | ViewMode::VirtualBook => book
                 .chapters
                 .get(self.chapter_index)
                 .map(|c| c.title.trim())
@@ -215,7 +217,7 @@ impl OmniBookApp {
 
     pub(crate) fn adjust_scale(&mut self, delta: f32) {
         match self.view_mode {
-            ViewMode::ReflowText => {
+            ViewMode::ReflowText | ViewMode::VirtualBook => {
                 self.library.font_size = (self.library.font_size + delta * 2.0).clamp(11.0, 34.0);
             }
             ViewMode::VisualPages => {
@@ -260,7 +262,7 @@ impl OmniBookApp {
         }
         if prev {
             match self.view_mode {
-                ViewMode::ReflowText if self.chapter_index > 0 => {
+                ViewMode::ReflowText | ViewMode::VirtualBook if self.chapter_index > 0 => {
                     self.set_chapter(self.chapter_index - 1)
                 }
                 ViewMode::VisualPages if self.page_index > 0 => self.set_page(self.page_index - 1),
@@ -269,7 +271,9 @@ impl OmniBookApp {
         }
         if next {
             match self.view_mode {
-                ViewMode::ReflowText => self.set_chapter(self.chapter_index + 1),
+                ViewMode::ReflowText | ViewMode::VirtualBook => {
+                    self.set_chapter(self.chapter_index + 1)
+                }
                 ViewMode::VisualPages => self.set_page(self.page_index + 1),
             }
         }

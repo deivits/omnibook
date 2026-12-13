@@ -218,6 +218,7 @@ impl BookFormat {
 pub enum ViewMode {
     ReflowText,
     VisualPages,
+    VirtualBook,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

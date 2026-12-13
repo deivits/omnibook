@@ -128,7 +128,7 @@ fn render_contents_tab(
     let mut action = None;
 
     match view_mode {
-        ViewMode::ReflowText => {
+        ViewMode::ReflowText | ViewMode::VirtualBook => {
             ui.label(
                 RichText::new("Capítulos")
                     .strong()

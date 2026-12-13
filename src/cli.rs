@@ -90,6 +90,7 @@ pub fn inspect_book_report(path: &Path) -> Result<String, BookError> {
     let view = match book.preferred_view {
         ViewMode::ReflowText => "Texto continuo (ReflowText)",
         ViewMode::VisualPages => "Páginas visuales (VisualPages)",
+        ViewMode::VirtualBook => "Libro virtual (VirtualBook)",
     };
     let _ = writeln!(out, "Vista:        {view}");
     let _ = writeln!(out, "Capítulos:    {}", book.chapters.len());

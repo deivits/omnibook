@@ -29,6 +29,12 @@ pub struct RecentBook {
     pub chapter_index: usize,
     pub page_index: usize,
     pub bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub first_page_excerpt: String,
+    #[serde(default)]
+    pub total_pages: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +69,14 @@ pub fn default_state_path() -> PathBuf {
             .join("state.json");
     }
     PathBuf::from("omnibook").join("state.json")
+}
+
+/// Directory where extracted book cover PNG thumbnails are persisted.
+pub fn cover_cache_dir() -> PathBuf {
+    default_state_path()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("covers")
 }
 
 fn path_key(path: &Path) -> String {
@@ -122,6 +136,9 @@ impl LibraryState {
                 chapter_index: 0,
                 page_index: 0,
                 bookmarks: Vec::new(),
+                author: None,
+                first_page_excerpt: String::new(),
+                total_pages: 0,
             }
         };
 
@@ -129,6 +146,65 @@ impl LibraryState {
         self.recent.insert(0, entry);
         self.recent.truncate(MAX_RECENT_BOOKS);
         pos
+    }
+
+    /// Inserts or updates a book on the shelf while preserving reading progress and bookmarks.
+    pub fn upsert_shelf_book(
+        &mut self,
+        path: &Path,
+        title: &str,
+        author: Option<String>,
+        format_ext: &str,
+        first_page_excerpt: String,
+        total_pages: usize,
+    ) {
+        let key = path_key(path);
+        if let Some(existing) = self.recent.iter_mut().find(|b| b.path == key) {
+            if !title.trim().is_empty() {
+                existing.title = title.trim().to_owned();
+            }
+            if author.is_some() {
+                existing.author = author;
+            }
+            existing.format_ext = format_ext.to_owned();
+            if !first_page_excerpt.trim().is_empty() {
+                existing.first_page_excerpt = first_page_excerpt;
+            }
+            if total_pages > 0 {
+                existing.total_pages = total_pages;
+            }
+            return;
+        }
+        self.recent.insert(
+            0,
+            RecentBook {
+                path: key,
+                title: if title.trim().is_empty() {
+                    "Sin título".to_owned()
+                } else {
+                    title.trim().to_owned()
+                },
+                format_ext: format_ext.to_owned(),
+                chapter_index: 0,
+                page_index: 0,
+                bookmarks: Vec::new(),
+                author,
+                first_page_excerpt,
+                total_pages,
+            },
+        );
+        self.recent.truncate(MAX_RECENT_BOOKS);
+    }
+
+    /// Removes a book from the shelf by path, returning true when an entry was removed.
+    pub fn remove_book(&mut self, path: &Path) -> bool {
+        let key = path_key(path);
+        if let Some(idx) = self.recent.iter().position(|b| b.path == key) {
+            self.recent.remove(idx);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn update_position(&mut self, path: &Path, chapter_index: usize, page_index: usize) {
