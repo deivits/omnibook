@@ -193,7 +193,11 @@ pub fn compute_leaf_columns(
         let (x1, top_y1, bottom_y1) = sample(t1);
         let t_mid = 0.5 * (t0 + t1);
         let shade = (0.76 + 0.24 * (1.0 - sin_t * (1.0 - t_mid * 0.6))).clamp(0.6, 1.0);
-        let (u0, u1) = if showing_back {
+        let spine_is_right_edge = matches!(
+            (dir, showing_back),
+            (FlipDirection::Forward, true) | (FlipDirection::Backward, false)
+        );
+        let (u0, u1) = if spine_is_right_edge {
             (1.0 - t0, 1.0 - t1)
         } else {
             (t0, t1)

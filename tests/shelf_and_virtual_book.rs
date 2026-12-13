@@ -351,6 +351,8 @@ fn leaf_strip_geometry_interpolates_from_right_edge_to_left_edge_with_lift() {
     );
     assert!(back1);
     assert!((cols1.last().unwrap().x1 - (spine_x - page_w)).abs() < 1.0);
+    assert!((cols1.first().unwrap().u0 - 1.0).abs() < 0.01);
+    assert!(cols1.last().unwrap().u1.abs() < 0.01);
 
     let (b_cols0, b_back0) = compute_leaf_columns(
         spine_x,
@@ -364,6 +366,8 @@ fn leaf_strip_geometry_interpolates_from_right_edge_to_left_edge_with_lift() {
     );
     assert!(!b_back0);
     assert!((b_cols0.last().unwrap().x1 - (spine_x - page_w)).abs() < 1.0);
+    assert!((b_cols0.first().unwrap().u0 - 1.0).abs() < 0.01);
+    assert!(b_cols0.last().unwrap().u1.abs() < 0.01);
 
     let (b_cols_mid, _) = compute_leaf_columns(
         spine_x,
@@ -390,4 +394,6 @@ fn leaf_strip_geometry_interpolates_from_right_edge_to_left_edge_with_lift() {
     );
     assert!(b_back1);
     assert!((b_cols1.last().unwrap().x1 - (spine_x + page_w)).abs() < 1.0);
+    assert!(b_cols1.first().unwrap().u0.abs() < 0.01);
+    assert!((b_cols1.last().unwrap().u1 - 1.0).abs() < 0.01);
 }
