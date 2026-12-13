@@ -56,7 +56,11 @@ pub fn format_supported_list() -> String {
     }
     out.push_str("\nHerramientas externas del sistema:\n");
     for (tool, available) in external_tool_status() {
-        let status = if available { "disponible" } else { "no encontrada" };
+        let status = if available {
+            "disponible"
+        } else {
+            "no encontrada"
+        };
         let _ = writeln!(out, "  {tool:<15} {status}");
     }
     out

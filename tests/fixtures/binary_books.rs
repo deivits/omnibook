@@ -12,7 +12,8 @@ pub fn make_pdf(sentinel: &str) -> Vec<u8> {
         "4 0 obj\n<< /Length {} >>\nstream\n{stream_body}\nendstream\nendobj\n",
         stream_body.len()
     );
-    let obj5 = "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned();
+    let obj5 =
+        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_owned();
 
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
@@ -44,12 +45,13 @@ pub fn make_doc(sentinel: &str, encrypted: bool) -> Vec<u8> {
 
 pub fn make_doc_with_encoding(sentinel: &str, encrypted: bool, cp1252: bool) -> Vec<u8> {
     let (text_bytes, char_count, fc_val) = if cp1252 {
-        (sentinel.as_bytes().to_vec(), sentinel.len() as u32, (0x0200u32 * 2) | 0x4000_0000)
+        (
+            sentinel.as_bytes().to_vec(),
+            sentinel.len() as u32,
+            (0x0200u32 * 2) | 0x4000_0000,
+        )
     } else {
-        let utf16: Vec<u8> = sentinel
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
+        let utf16: Vec<u8> = sentinel.encode_utf16().flat_map(u16::to_le_bytes).collect();
         (utf16, sentinel.encode_utf16().count() as u32, 0x0200u32)
     };
 
@@ -101,7 +103,13 @@ fn build_cfbf(streams: &[(&str, &[u8])]) -> Vec<u8> {
         }
         next_sec += needed as u32;
         let slot = (idx + 1) * 128;
-        write_cfbf_dir_entry(&mut dir[slot..slot + 128], name, 2, start_sec, bytes.len() as u32);
+        write_cfbf_dir_entry(
+            &mut dir[slot..slot + 128],
+            name,
+            2,
+            start_sec,
+            bytes.len() as u32,
+        );
     }
 
     let mut hdr = vec![0u8; sec];
@@ -216,7 +224,12 @@ pub fn make_mobi(title: &str, author: &str, html: &str, encryption: u16) -> Vec<
 pub fn make_azw3(title: &str, author: &str, html: &str) -> Vec<u8> {
     let rec0 = make_mobi_record0(1, 0, 0, title, author, None);
     let kf8 = make_mobi_record0(1, 1, 0, title, author, None);
-    make_palmdb(title, b"BOOK", b"MOBI", &[&rec0, b"BOUNDARY", &kf8, html.as_bytes()])
+    make_palmdb(
+        title,
+        b"BOOK",
+        b"MOBI",
+        &[&rec0, b"BOUNDARY", &kf8, html.as_bytes()],
+    )
 }
 
 pub fn make_huffcdic_mobi(title: &str, text: &str) -> Vec<u8> {
@@ -241,7 +254,12 @@ pub fn make_huffcdic_mobi(title: &str, text: &str) -> Vec<u8> {
         cdic[p..p + 2].copy_from_slice(&(0x8001u16).to_be_bytes());
         cdic[p + 2] = (255 - slice) as u8;
     }
-    make_palmdb(title, b"BOOK", b"MOBI", &[&rec0, text.as_bytes(), &huff, &cdic])
+    make_palmdb(
+        title,
+        b"BOOK",
+        b"MOBI",
+        &[&rec0, text.as_bytes(), &huff, &cdic],
+    )
 }
 
 pub fn make_pdb_ztxt(title: &str, text: &str) -> Vec<u8> {

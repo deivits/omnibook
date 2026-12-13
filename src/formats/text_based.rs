@@ -26,7 +26,11 @@ pub fn load_txt(path: &Path, data: &[u8]) -> Result<Book, BookError> {
 }
 
 pub fn load_html(path: &Path, data: &[u8], format: BookFormat) -> Result<Book, BookError> {
-    let label = if format == BookFormat::Htm { "HTM" } else { "HTML" };
+    let label = if format == BookFormat::Htm {
+        "HTM"
+    } else {
+        "HTML"
+    };
     let text = decode_text_auto(data);
     let (parsed_title, blocks) = html_to_blocks(&text);
     if blocks.is_empty() {

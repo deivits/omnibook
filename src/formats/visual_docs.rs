@@ -6,7 +6,9 @@ use flate2::read::ZlibDecoder;
 
 use crate::encoding::{decode_cp1252, decode_text_auto, plain_text_to_chapters};
 use crate::formats::{fallback_title, find_subslice, find_tool};
-use crate::model::{Book, BookError, BookFormat, BookMetadata, ViewMode, VisualPageRef, VisualPageSource};
+use crate::model::{
+    Book, BookError, BookFormat, BookMetadata, ViewMode, VisualPageRef, VisualPageSource,
+};
 
 pub use super::comics_render::{load_cbr, load_cbz, render_visual_page};
 
@@ -20,8 +22,11 @@ pub fn load_pdf(path: &Path, data: &[u8]) -> Result<Book, BookError> {
     }
 
     let page_count = count_pdf_pages(path, data);
-    let mut text = run_stdout_tool("pdftotext", &["-enc", "UTF-8", &path.to_string_lossy(), "-"])
-        .unwrap_or_default();
+    let mut text = run_stdout_tool(
+        "pdftotext",
+        &["-enc", "UTF-8", &path.to_string_lossy(), "-"],
+    )
+    .unwrap_or_default();
     if text.trim().is_empty() {
         text = extract_pdf_text_native(data);
     }
@@ -167,7 +172,9 @@ fn extract_pdf_text_native(data: &[u8]) -> String {
         };
         let raw_stream = &data[s_start..s_start + end_rel];
         let mut decoded = Vec::new();
-        let content = if ZlibDecoder::new(raw_stream).read_to_end(&mut decoded).is_ok()
+        let content = if ZlibDecoder::new(raw_stream)
+            .read_to_end(&mut decoded)
+            .is_ok()
             && !decoded.is_empty()
         {
             decoded.as_slice()

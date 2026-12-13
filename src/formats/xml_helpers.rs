@@ -17,7 +17,9 @@ pub fn attr_value(e: &BytesStart<'_>, reader: &Reader<&[u8]>, names: &[&str]) ->
             .iter()
             .any(|n| n.eq_ignore_ascii_case(full) || n.eq_ignore_ascii_case(local))
         {
-            if let Ok(val) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
+            if let Ok(val) = attr
+                .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder())
+            {
                 return Some(val.into_owned());
             }
         }

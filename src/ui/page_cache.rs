@@ -142,11 +142,7 @@ impl PageTextureCache {
     }
 }
 
-fn upload_page_image(
-    ctx: &egui::Context,
-    name: &str,
-    img: &PageImage,
-) -> Option<CachedTexture> {
+fn upload_page_image(ctx: &egui::Context, name: &str, img: &PageImage) -> Option<CachedTexture> {
     if img.width == 0 || img.height == 0 {
         return None;
     }

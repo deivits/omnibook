@@ -16,18 +16,45 @@ use fixtures::{
 fn opens_all_20_formats_and_verifies_content() {
     let work = TempWorkDir::new("omnibook_all20");
 
-    let epub_path = work.write("book.epub", &make_epub("SENTINEL_EPUB_A", "SENTINEL_EPUB_B"));
+    let epub_path = work.write(
+        "book.epub",
+        &make_epub("SENTINEL_EPUB_A", "SENTINEL_EPUB_B"),
+    );
     let pdf_path = work.write("book.pdf", &make_pdf("SENTINEL_PDF_TEXT"));
-    let azw_path = work.write("book.azw", &make_mobi("AZW Libro", "Autor AZW", "<p>SENTINEL_AZW</p>", 0));
-    let azw3_path = work.write("book.azw3", &make_azw3("AZW3 Libro", "Autor KF8", "<p>SENTINEL_AZW3_KF8</p>"));
-    let kfx_path = work.write("book.kfx", &make_kfx_ion("KFX Libro", "Autor KFX", "SENTINEL_KFX_ION"));
-    let mobi_path = work.write("book.mobi", &make_mobi("MOBI Libro", "Autor MOBI", "<p>SENTINEL_MOBI</p>", 0));
+    let azw_path = work.write(
+        "book.azw",
+        &make_mobi("AZW Libro", "Autor AZW", "<p>SENTINEL_AZW</p>", 0),
+    );
+    let azw3_path = work.write(
+        "book.azw3",
+        &make_azw3("AZW3 Libro", "Autor KF8", "<p>SENTINEL_AZW3_KF8</p>"),
+    );
+    let kfx_path = work.write(
+        "book.kfx",
+        &make_kfx_ion("KFX Libro", "Autor KFX", "SENTINEL_KFX_ION"),
+    );
+    let mobi_path = work.write(
+        "book.mobi",
+        &make_mobi("MOBI Libro", "Autor MOBI", "<p>SENTINEL_MOBI</p>", 0),
+    );
     let fb2_path = work.write("book.fb2", &make_fb2("SENTINEL_FB2_BODY"));
     let djvu_path = make_djvu(&work, "book.djvu", "SENTINEL_DJVU_TEXT");
-    let html_path = work.write("book.html", b"<html><head><title>HTML Libro</title></head><body><p>SENTINEL_HTML</p></body></html>");
-    let htm_path = work.write("book.htm", b"<html><head><title>HTM Libro</title></head><body><p>SENTINEL_HTM</p></body></html>");
-    let txt_path = work.write("book.txt", b"Chapter 1\n\nSENTINEL_TXT_1\n\nChapter 2\n\nSENTINEL_TXT_2");
-    let rtf_path = work.write("book.rtf", &make_rtf("RTF Libro", "Autor RTF", "SENTINEL_RTF"));
+    let html_path = work.write(
+        "book.html",
+        b"<html><head><title>HTML Libro</title></head><body><p>SENTINEL_HTML</p></body></html>",
+    );
+    let htm_path = work.write(
+        "book.htm",
+        b"<html><head><title>HTM Libro</title></head><body><p>SENTINEL_HTM</p></body></html>",
+    );
+    let txt_path = work.write(
+        "book.txt",
+        b"Chapter 1\n\nSENTINEL_TXT_1\n\nChapter 2\n\nSENTINEL_TXT_2",
+    );
+    let rtf_path = work.write(
+        "book.rtf",
+        &make_rtf("RTF Libro", "Autor RTF", "SENTINEL_RTF"),
+    );
     let doc_path = work.write("book.doc", &make_doc("SENTINEL_DOC_CFBF", false));
     let docx_path = work.write("book.docx", &make_docx("SENTINEL_DOCX"));
     let odt_path = work.write("book.odt", &make_odt("SENTINEL_ODT"));
@@ -75,7 +102,10 @@ fn opens_all_20_formats_and_verifies_content() {
     assert_eq!(pdf_book.visual_pages.len(), 1);
     let pdf_img = render_visual_page(&pdf_book.visual_pages[0].source, 72).expect("render pdf");
     assert!(pdf_img.width > 0 && pdf_img.height > 0);
-    assert_eq!(pdf_img.rgba.len(), (pdf_img.width * pdf_img.height * 4) as usize);
+    assert_eq!(
+        pdf_img.rgba.len(),
+        (pdf_img.width * pdf_img.height * 4) as usize
+    );
 
     // DjVu: check visual pages + rendering via ddjvu
     let djvu_book = open_book(&djvu_path).expect("open djvu");
@@ -109,9 +139,18 @@ fn rejects_drm_protected_books_with_clear_error() {
     let enc_kfx = work.write("locked.kfx", b"\xEA DRMION\x00\x01encrypted_payload");
     let enc_doc = work.write("locked.doc", &make_doc("SECRET", true));
 
-    assert!(matches!(open_book(&enc_mobi), Err(BookError::DrmProtected { .. })));
-    assert!(matches!(open_book(&enc_kfx), Err(BookError::DrmProtected { .. })));
-    assert!(matches!(open_book(&enc_doc), Err(BookError::DrmProtected { .. })));
+    assert!(matches!(
+        open_book(&enc_mobi),
+        Err(BookError::DrmProtected { .. })
+    ));
+    assert!(matches!(
+        open_book(&enc_kfx),
+        Err(BookError::DrmProtected { .. })
+    ));
+    assert!(matches!(
+        open_book(&enc_doc),
+        Err(BookError::DrmProtected { .. })
+    ));
 }
 
 #[test]
@@ -119,7 +158,10 @@ fn searches_across_chapters_and_decodes_huffcdic_and_magic_bytes() {
     let work = TempWorkDir::new("omnibook_extra");
     let epub_path = work.write(
         "search.epub",
-        &make_epub("Astrolabio en capítulo uno", "Otro astrolabio en capítulo dos"),
+        &make_epub(
+            "Astrolabio en capítulo uno",
+            "Otro astrolabio en capítulo dos",
+        ),
     );
     let book = open_book(&epub_path).expect("open epub");
     let hits = book.search("astrolabio");
@@ -127,13 +169,24 @@ fn searches_across_chapters_and_decodes_huffcdic_and_magic_bytes() {
     assert_eq!(hits[0].chapter_index, 0);
     assert_eq!(hits[1].chapter_index, 1);
 
-    let huff_path = work.write("huff.mobi", &make_huffcdic_mobi("Huff Book", "SENTINEL_HUFFCDIC"));
+    let huff_path = work.write(
+        "huff.mobi",
+        &make_huffcdic_mobi("Huff Book", "SENTINEL_HUFFCDIC"),
+    );
     let huff_book = open_book(&huff_path).expect("open huffcdic mobi");
     assert!(huff_book.full_plain_text().contains("SENTINEL_HUFFCDIC"));
 
     let palmdoc_pdb = work.write(
         "palmdoc.pdb",
-        &make_palmdb("PalmDoc", b"TEXt", b"REAd", &[&[0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], b"SENTINEL_PALMDOC"]),
+        &make_palmdb(
+            "PalmDoc",
+            b"TEXt",
+            b"REAd",
+            &[
+                &[0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+                b"SENTINEL_PALMDOC",
+            ],
+        ),
     );
     assert!(open_book(&palmdoc_pdb)
         .expect("open palmdoc pdb")
@@ -142,15 +195,39 @@ fn searches_across_chapters_and_decodes_huffcdic_and_magic_bytes() {
 
     // Magic-byte sniffing without file extension
     let no_ext = work.file("unknown_blob");
-    assert_eq!(detect_format(&no_ext, &make_pdf("x")), Some(BookFormat::Pdf));
-    assert_eq!(detect_format(&no_ext, &make_epub("a", "b")), Some(BookFormat::Epub));
-    assert_eq!(detect_format(&no_ext, &make_docx("a")), Some(BookFormat::Docx));
-    assert_eq!(detect_format(&no_ext, &make_odt("a")), Some(BookFormat::Odt));
-    assert_eq!(detect_format(&no_ext, &make_xps("a")), Some(BookFormat::Xps));
+    assert_eq!(
+        detect_format(&no_ext, &make_pdf("x")),
+        Some(BookFormat::Pdf)
+    );
+    assert_eq!(
+        detect_format(&no_ext, &make_epub("a", "b")),
+        Some(BookFormat::Epub)
+    );
+    assert_eq!(
+        detect_format(&no_ext, &make_docx("a")),
+        Some(BookFormat::Docx)
+    );
+    assert_eq!(
+        detect_format(&no_ext, &make_odt("a")),
+        Some(BookFormat::Odt)
+    );
+    assert_eq!(
+        detect_format(&no_ext, &make_xps("a")),
+        Some(BookFormat::Xps)
+    );
     assert_eq!(detect_format(&no_ext, &make_cbz()), Some(BookFormat::Cbz));
-    assert_eq!(detect_format(&no_ext, &make_doc("a", false)), Some(BookFormat::Doc));
-    assert_eq!(detect_format(&no_ext, &make_lit("t", "a")), Some(BookFormat::Lit));
-    assert_eq!(detect_format(&no_ext, &make_kfx_ion("t", "a", "b")), Some(BookFormat::Kfx));
+    assert_eq!(
+        detect_format(&no_ext, &make_doc("a", false)),
+        Some(BookFormat::Doc)
+    );
+    assert_eq!(
+        detect_format(&no_ext, &make_lit("t", "a")),
+        Some(BookFormat::Lit)
+    );
+    assert_eq!(
+        detect_format(&no_ext, &make_kfx_ion("t", "a", "b")),
+        Some(BookFormat::Kfx)
+    );
 
     let tools = external_tool_status();
     assert_eq!(tools.len(), 9);
@@ -177,12 +254,29 @@ fn parses_metadata_unicode_lz77_cp1252_and_djvu_txta_edges() {
     assert!(rtf.full_plain_text().contains("España ágil."));
 
     let lz77_rec0 = make_mobi_record0(2, 1, 0, "LZ77", "Autor", None);
-    let lz77_payload = [0x04u8, b'H', b'o', b'l', b'a', 0xC0 | b'M', b'u', b'n', b'd', b'o'];
-    let lz77_path = work.write("lz77.mobi", &make_palmdb("LZ77", b"BOOK", b"MOBI", &[&lz77_rec0, &lz77_payload]));
+    let lz77_payload = [
+        0x04u8,
+        b'H',
+        b'o',
+        b'l',
+        b'a',
+        0xC0 | b'M',
+        b'u',
+        b'n',
+        b'd',
+        b'o',
+    ];
+    let lz77_path = work.write(
+        "lz77.mobi",
+        &make_palmdb("LZ77", b"BOOK", b"MOBI", &[&lz77_rec0, &lz77_payload]),
+    );
     let lz77_book = open_book(&lz77_path).expect("open lz77 mobi");
     assert!(lz77_book.full_plain_text().contains("Hola Mundo"));
 
-    let doc_cp1252 = work.write("cp1252.doc", &make_doc_with_encoding("SENTINEL_DOC_CP1252", false, true));
+    let doc_cp1252 = work.write(
+        "cp1252.doc",
+        &make_doc_with_encoding("SENTINEL_DOC_CP1252", false, true),
+    );
     assert!(open_book(&doc_cp1252)
         .expect("open cp1252 doc")
         .full_plain_text()
@@ -194,9 +288,21 @@ fn parses_metadata_unicode_lz77_cp1252_and_djvu_txta_edges() {
     assert!(djvu_txta.full_plain_text().contains("SENTINEL_DJVU_TXTA"));
 
     let no_ext = work.file("sniff_blob");
-    assert_eq!(detect_format(&no_ext, &djvu_txta_bytes), Some(BookFormat::DjVu));
+    assert_eq!(
+        detect_format(&no_ext, &djvu_txta_bytes),
+        Some(BookFormat::DjVu)
+    );
     assert_eq!(detect_format(&no_ext, rtf_bytes), Some(BookFormat::Rtf));
-    assert_eq!(detect_format(&no_ext, &make_mobi("M", "A", "<p>x</p>", 0)), Some(BookFormat::Mobi));
-    assert_eq!(detect_format(&no_ext, &make_fb2("x")), Some(BookFormat::Fb2));
-    assert_eq!(detect_format(&no_ext, b"<!DOCTYPE html><html><body>x</body></html>"), Some(BookFormat::Html));
+    assert_eq!(
+        detect_format(&no_ext, &make_mobi("M", "A", "<p>x</p>", 0)),
+        Some(BookFormat::Mobi)
+    );
+    assert_eq!(
+        detect_format(&no_ext, &make_fb2("x")),
+        Some(BookFormat::Fb2)
+    );
+    assert_eq!(
+        detect_format(&no_ext, b"<!DOCTYPE html><html><body>x</body></html>"),
+        Some(BookFormat::Html)
+    );
 }

@@ -77,8 +77,7 @@ impl OmniBookApp {
                             .desired_width(230.0)
                             .hint_text("Ruta de archivo..."),
                     );
-                    let enter =
-                        path_edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let enter = path_edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     if (ui.button("Ir").clicked() || enter) && !self.path_input.trim().is_empty() {
                         let p = PathBuf::from(self.path_input.trim());
                         self.open_book_path(&p);
@@ -87,11 +86,7 @@ impl OmniBookApp {
                     if let Some(book) = &self.book {
                         if !book.chapters.is_empty() && !book.visual_pages.is_empty() {
                             ui.separator();
-                            ui.selectable_value(
-                                &mut self.view_mode,
-                                ViewMode::ReflowText,
-                                "Texto",
-                            );
+                            ui.selectable_value(&mut self.view_mode, ViewMode::ReflowText, "Texto");
                             ui.selectable_value(
                                 &mut self.view_mode,
                                 ViewMode::VisualPages,
@@ -174,7 +169,11 @@ impl OmniBookApp {
             let count_label = if self.search.hits.is_empty() {
                 "0 resultados".to_owned()
             } else {
-                format!("{} / {}", self.search.active_idx + 1, self.search.hits.len())
+                format!(
+                    "{} / {}",
+                    self.search.active_idx + 1,
+                    self.search.hits.len()
+                )
             };
             ui.label(RichText::new(count_label).color(pal.muted));
 

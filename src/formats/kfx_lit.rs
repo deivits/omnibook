@@ -3,7 +3,9 @@ use std::process::Command;
 
 use crate::container::zip_reader::{is_zip_bytes, ZipArchive};
 use crate::encoding::{collapse_ws, decode_text_auto, plain_text_to_chapters};
-use crate::formats::{chapters_from_blocks, fallback_title, find_subslice, find_tool, TempDirGuard};
+use crate::formats::{
+    chapters_from_blocks, fallback_title, find_subslice, find_tool, TempDirGuard,
+};
 use crate::model::{Block, Book, BookError, BookFormat, BookMetadata, ViewMode};
 
 pub use super::lit::load_lit;
@@ -88,8 +90,8 @@ fn extract_kfx_bytes(data: &[u8], metadata: &mut BookMetadata, paragraphs: &mut 
     while let Some(rel) = find_subslice(&data[pos..], &ION_BVM) {
         found_ion = true;
         let stream_start = pos + rel + ION_BVM.len();
-        let next_bvm = find_subslice(&data[stream_start..], &ION_BVM)
-            .map_or(data.len(), |n| stream_start + n);
+        let next_bvm =
+            find_subslice(&data[stream_start..], &ION_BVM).map_or(data.len(), |n| stream_start + n);
         let mut symtab = default_ion_symbols();
         parse_ion_sequence(
             &data[stream_start..next_bvm],
@@ -177,7 +179,15 @@ fn dispatch_ion_value(
             }
         }
         0xB | 0xC => {
-            parse_ion_sequence(slice, symtab, metadata, paragraphs, in_symtab, field_name, depth + 1);
+            parse_ion_sequence(
+                slice,
+                symtab,
+                metadata,
+                paragraphs,
+                in_symtab,
+                field_name,
+                depth + 1,
+            );
         }
         0xD => {
             let mut j = 0usize;
@@ -283,7 +293,9 @@ fn apply_kfx_field(
         Some("author" | "creator") if metadata.author.is_none() => {
             metadata.author = Some(text.to_owned())
         }
-        Some("language") if metadata.language.is_none() => metadata.language = Some(text.to_owned()),
+        Some("language") if metadata.language.is_none() => {
+            metadata.language = Some(text.to_owned())
+        }
         _ if text.len() >= 3 && text.chars().any(char::is_alphabetic) => {
             paragraphs.push(text.to_owned());
         }

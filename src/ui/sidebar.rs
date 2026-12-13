@@ -129,7 +129,12 @@ fn render_contents_tab(
 
     match view_mode {
         ViewMode::ReflowText => {
-            ui.label(RichText::new("Capítulos").strong().color(pal.muted).size(12.0));
+            ui.label(
+                RichText::new("Capítulos")
+                    .strong()
+                    .color(pal.muted)
+                    .size(12.0),
+            );
             ui.add_space(4.0);
             if book.chapters.is_empty() {
                 ui.label(RichText::new("Sin capítulos de texto.").color(pal.muted));
@@ -147,7 +152,12 @@ fn render_contents_tab(
             }
         }
         ViewMode::VisualPages => {
-            ui.label(RichText::new("Páginas visuales").strong().color(pal.muted).size(12.0));
+            ui.label(
+                RichText::new("Páginas visuales")
+                    .strong()
+                    .color(pal.muted)
+                    .size(12.0),
+            );
             ui.add_space(4.0);
             if book.visual_pages.is_empty() {
                 ui.label(RichText::new("Sin páginas visuales.").color(pal.muted));
@@ -178,8 +188,7 @@ fn render_bookmarks_tab(
     let Some(book) = book else {
         ui.add_space(12.0);
         ui.label(
-            RichText::new("Abre un libro para gestionar sus marcadores (Ctrl+B).")
-                .color(pal.muted),
+            RichText::new("Abre un libro para gestionar sus marcadores (Ctrl+B).").color(pal.muted),
         );
         return None;
     };
@@ -188,8 +197,10 @@ fn render_bookmarks_tab(
     if bookmarks.is_empty() {
         ui.add_space(12.0);
         ui.label(
-            RichText::new("No hay marcadores en este libro. Pulsa ★ o Ctrl+B para guardar tu posición.")
-                .color(pal.muted),
+            RichText::new(
+                "No hay marcadores en este libro. Pulsa ★ o Ctrl+B para guardar tu posición.",
+            )
+            .color(pal.muted),
         );
         return None;
     }
@@ -241,11 +252,7 @@ fn render_library_tab(
                 item.chapter_index + 1,
                 item.page_index + 1
             );
-            if ui
-                .button(label)
-                .on_hover_text(&item.path)
-                .clicked()
-            {
+            if ui.button(label).on_hover_text(&item.path).clicked() {
                 action = Some(SidebarAction::OpenRecent(PathBuf::from(&item.path)));
             }
         }
@@ -263,7 +270,11 @@ fn render_library_tab(
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
             for spec in BookFormat::all() {
-                ui.label(RichText::new(format!(".{}", spec.extension)).monospace().strong());
+                ui.label(
+                    RichText::new(format!(".{}", spec.extension))
+                        .monospace()
+                        .strong(),
+                );
                 ui.label(RichText::new(spec.label).size(12.0));
                 ui.label(RichText::new(spec.category).color(pal.muted).size(11.0));
                 ui.end_row();
@@ -279,6 +290,11 @@ fn badge(ui: &mut Ui, pal: ThemePalette, text: &str) {
         .corner_radius(4.0)
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).color(Color32::WHITE).strong().size(11.0));
+            ui.label(
+                RichText::new(text)
+                    .color(Color32::WHITE)
+                    .strong()
+                    .size(11.0),
+            );
         });
 }

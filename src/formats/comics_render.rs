@@ -71,7 +71,16 @@ pub fn render_visual_page(source: &VisualPageSource, dpi: u16) -> Result<PageIma
             let page_str = page_number.to_string();
             let dpi_str = dpi.max(36).to_string();
             let status = Command::new("pdftoppm")
-                .args(["-png", "-r", &dpi_str, "-f", &page_str, "-l", &page_str, "-singlefile"])
+                .args([
+                    "-png",
+                    "-r",
+                    &dpi_str,
+                    "-f",
+                    &page_str,
+                    "-l",
+                    &page_str,
+                    "-singlefile",
+                ])
                 .arg(path)
                 .arg(&prefix)
                 .status()

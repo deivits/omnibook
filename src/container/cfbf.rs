@@ -82,15 +82,15 @@ impl<'a> CfbfFile<'a> {
         let mut fat = Vec::with_capacity(fat_sectors.len() * (sector_size / 4));
         for sec in fat_sectors {
             if let Some(sec_bytes) = sector_slice(data, sec, sector_size) {
-                for chunk in sec_bytes.chunks_exact(4) {
-                    fat.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                for &chunk in sec_bytes.as_chunks::<4>().0 {
+                    fat.push(u32::from_le_bytes(chunk));
                 }
             }
         }
 
         let dir_bytes = read_chain(data, &fat, dir_start, sector_size, usize::MAX);
         let mut entries = Vec::new();
-        for chunk in dir_bytes.chunks_exact(128) {
+        for chunk in dir_bytes.as_chunks::<128>().0 {
             let obj_type = chunk[66];
             if obj_type == 0 {
                 continue;
@@ -113,8 +113,11 @@ impl<'a> CfbfFile<'a> {
             Vec::new()
         };
         let mini_fat: Vec<u32> = mini_fat_bytes
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
             .collect();
 
         let mini_stream = entries
@@ -185,13 +188,7 @@ fn sector_slice(data: &[u8], sector: u32, sector_size: usize) -> Option<&[u8]> {
     data.get(offset..end)
 }
 
-fn read_chain(
-    data: &[u8],
-    fat: &[u32],
-    start: u32,
-    sector_size: usize,
-    max_len: usize,
-) -> Vec<u8> {
+fn read_chain(data: &[u8], fat: &[u32], start: u32, sector_size: usize, max_len: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let mut cur = start;
     let mut steps = 0usize;

@@ -249,22 +249,21 @@ fn render_block(
             } else {
                 rc.pal.code_bg
             };
-            highlight_frame(
-                ui,
-                fill,
-                Stroke::new(1.0_f32, rc.pal.border),
-                &mut |ui| {
-                    ui.label(
-                        RichText::new(text)
-                            .font(FontId::monospace((rc.font_size * 0.88).max(11.0)))
-                            .color(rc.pal.text),
-                    );
-                },
-            )
+            highlight_frame(ui, fill, Stroke::new(1.0_f32, rc.pal.border), &mut |ui| {
+                ui.label(
+                    RichText::new(text)
+                        .font(FontId::monospace((rc.font_size * 0.88).max(11.0)))
+                        .color(rc.pal.text),
+                );
+            })
         }
         Block::ListItem(text) => highlight_frame(ui, bg_for_match, stroke_for_match, &mut |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("  • ").size(rc.font_size).color(rc.pal.accent));
+                ui.label(
+                    RichText::new("  • ")
+                        .size(rc.font_size)
+                        .color(rc.pal.accent),
+                );
                 ui.label(RichText::new(text).size(rc.font_size));
             });
         }),
@@ -291,7 +290,9 @@ fn render_visual(
 ) -> Option<ReaderAction> {
     if book.visual_pages.is_empty() {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Este libro no tiene páginas visuales.").color(params.pal.muted));
+            ui.label(
+                RichText::new("Este libro no tiene páginas visuales.").color(params.pal.muted),
+            );
         });
         return None;
     }
@@ -332,34 +333,38 @@ fn render_visual(
 
     ScrollArea::both()
         .auto_shrink([false, false])
-        .show(ui, |ui| match cache.get_or_load_page(ctx, pg_idx, source, dpi) {
-            Ok((tex, [w, h])) => {
-                let scale = if params.fit_width {
-                    avail_w / (w.max(1) as f32)
-                } else {
-                    params.zoom
-                };
-                let size = egui::vec2(w as f32 * scale, h as f32 * scale);
-                ui.vertical_centered(|ui| {
-                    ui.image((tex.id(), size));
-                });
-            }
-            Err(err) => {
-                ui.add_space(24.0);
-                egui::Frame::new()
-                    .fill(params.pal.error_bg)
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("No se pudo renderizar la página: {err}"))
-                                .color(params.pal.error_fg)
-                                .strong(),
-                        );
-                        if !book.chapters.is_empty() && ui.button("Ver texto extraído").clicked() {
-                            action = Some(ReaderAction::SwitchToReflow);
-                        }
+        .show(ui, |ui| {
+            match cache.get_or_load_page(ctx, pg_idx, source, dpi) {
+                Ok((tex, [w, h])) => {
+                    let scale = if params.fit_width {
+                        avail_w / (w.max(1) as f32)
+                    } else {
+                        params.zoom
+                    };
+                    let size = egui::vec2(w as f32 * scale, h as f32 * scale);
+                    ui.vertical_centered(|ui| {
+                        ui.image((tex.id(), size));
                     });
+                }
+                Err(err) => {
+                    ui.add_space(24.0);
+                    egui::Frame::new()
+                        .fill(params.pal.error_bg)
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("No se pudo renderizar la página: {err}"))
+                                    .color(params.pal.error_fg)
+                                    .strong(),
+                            );
+                            if !book.chapters.is_empty()
+                                && ui.button("Ver texto extraído").clicked()
+                            {
+                                action = Some(ReaderAction::SwitchToReflow);
+                            }
+                        });
+                }
             }
         });
 

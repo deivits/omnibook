@@ -204,8 +204,12 @@ impl OmniBookApp {
                 .unwrap_or_else(|| format!("Capítulo {}", self.chapter_index + 1)),
             ViewMode::VisualPages => format!("Página {}", self.page_index + 1),
         };
-        self.library
-            .toggle_bookmark(&book.source_path, label, self.chapter_index, self.page_index);
+        self.library.toggle_bookmark(
+            &book.source_path,
+            label,
+            self.chapter_index,
+            self.page_index,
+        );
         let _ = self.library.save_default();
     }
 
@@ -259,9 +263,7 @@ impl OmniBookApp {
                 ViewMode::ReflowText if self.chapter_index > 0 => {
                     self.set_chapter(self.chapter_index - 1)
                 }
-                ViewMode::VisualPages if self.page_index > 0 => {
-                    self.set_page(self.page_index - 1)
-                }
+                ViewMode::VisualPages if self.page_index > 0 => self.set_page(self.page_index - 1),
                 _ => {}
             }
         }
@@ -286,8 +288,13 @@ impl eframe::App for OmniBookApp {
         let pal = palette(self.library.theme);
 
         self.poll_file_picker(ctx);
-        let dropped: Vec<PathBuf> =
-            ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
         if let Some(first) = dropped.first() {
             self.open_book_path(first);
         }
@@ -369,7 +376,11 @@ fn build_zenity_filter() -> String {
         .iter()
         .map(|spec| format!("*.{}", spec.extension))
         .collect();
-    format!("--file-filter=Libros ({}) | {}", exts.join(" "), exts.join(" "))
+    format!(
+        "--file-filter=Libros ({}) | {}",
+        exts.join(" "),
+        exts.join(" ")
+    )
 }
 
 pub fn launch_gui(initial_file: Option<PathBuf>) -> Result<(), String> {

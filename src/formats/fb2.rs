@@ -65,13 +65,9 @@ pub fn load_fb2(path: &Path, data: &[u8]) -> Result<Book, BookError> {
                     }
                     "p" | "v" | "subtitle" | "book-title" | "lang" | "first-name"
                     | "middle-name" | "last-name" => current_text.clear(),
-                    "image" => handle_fb2_image(
-                        &e,
-                        &reader,
-                        &stack,
-                        &mut chapters_buf,
-                        &mut cover_ids,
-                    ),
+                    "image" => {
+                        handle_fb2_image(&e, &reader, &stack, &mut chapters_buf, &mut cover_ids)
+                    }
                     _ => {}
                 }
                 stack.push(tag);

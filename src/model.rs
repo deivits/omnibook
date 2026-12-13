@@ -383,16 +383,25 @@ pub enum BookError {
     #[error("formato no soportado: {0}")]
     UnsupportedFormat(String),
     #[error("archivo o contenedor dañado ({format}): {detail}")]
-    CorruptArchive { format: &'static str, detail: String },
+    CorruptArchive {
+        format: &'static str,
+        detail: String,
+    },
     #[error("el libro {format} está protegido con DRM ({detail})")]
-    DrmProtected { format: &'static str, detail: String },
+    DrmProtected {
+        format: &'static str,
+        detail: String,
+    },
     #[error("falta la herramienta externa '{tool}' para procesar {format}")]
     MissingExternalTool {
         format: &'static str,
         tool: &'static str,
     },
     #[error("error al analizar {format}: {detail}")]
-    ParseFailure { format: &'static str, detail: String },
+    ParseFailure {
+        format: &'static str,
+        detail: String,
+    },
     #[error("el documento {format} no contiene texto ni páginas legibles")]
     EmptyDocument { format: &'static str },
 }

@@ -113,7 +113,10 @@ fn library_recent_mru_caps_at_25_and_manages_bookmarks() {
 
     for idx in 1..25 {
         let p = work.file(&format!("book_{idx}.txt"));
-        assert_eq!(state.record_open(&p, &format!("Libro {idx}"), "txt"), (0, 0));
+        assert_eq!(
+            state.record_open(&p, &format!("Libro {idx}"), "txt"),
+            (0, 0)
+        );
     }
     assert_eq!(state.recent.len(), 25);
 
@@ -144,14 +147,26 @@ fn library_recent_mru_caps_at_25_and_manages_bookmarks() {
 fn cli_parses_args_lists_all_20_formats_and_inspects_real_books() {
     let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
 
-    assert_eq!(parse_args(args(&["omnibook"])), Ok(CliAction::LaunchGui(None)));
+    assert_eq!(
+        parse_args(args(&["omnibook"])),
+        Ok(CliAction::LaunchGui(None))
+    );
     assert_eq!(
         parse_args(args(&["omnibook", "novel.epub"])),
         Ok(CliAction::LaunchGui(Some("novel.epub".into())))
     );
-    assert_eq!(parse_args(args(&["omnibook", "--formats"])), Ok(CliAction::ListFormats));
-    assert_eq!(parse_args(args(&["omnibook", "-h"])), Ok(CliAction::ShowHelp));
-    assert_eq!(parse_args(args(&["omnibook", "--help"])), Ok(CliAction::ShowHelp));
+    assert_eq!(
+        parse_args(args(&["omnibook", "--formats"])),
+        Ok(CliAction::ListFormats)
+    );
+    assert_eq!(
+        parse_args(args(&["omnibook", "-h"])),
+        Ok(CliAction::ShowHelp)
+    );
+    assert_eq!(
+        parse_args(args(&["omnibook", "--help"])),
+        Ok(CliAction::ShowHelp)
+    );
     assert_eq!(
         parse_args(args(&["omnibook", "--inspect", "a.pdf"])),
         Ok(CliAction::Inspect("a.pdf".into()))
@@ -192,8 +207,14 @@ fn cli_parses_args_lists_all_20_formats_and_inspects_real_books() {
     assert!(dumped.contains("SENTINEL_CLI_B"));
 
     let missing = work.file("does_not_exist.epub");
-    assert!(matches!(inspect_book_report(&missing), Err(BookError::Io { .. })));
-    assert!(matches!(dump_book_text(&missing), Err(BookError::Io { .. })));
+    assert!(matches!(
+        inspect_book_report(&missing),
+        Err(BookError::Io { .. })
+    ));
+    assert!(matches!(
+        dump_book_text(&missing),
+        Err(BookError::Io { .. })
+    ));
 
     assert_eq!(run_cli(CliAction::ShowHelp), 0);
     assert_eq!(run_cli(CliAction::ListFormats), 0);

@@ -8,10 +8,12 @@ use crate::model::{Book, BookError, BookFormat, BookMetadata, ViewMode};
 
 pub fn load_doc(path: &Path, data: &[u8]) -> Result<Book, BookError> {
     let cfbf = CfbfFile::parse(data, "DOC")?;
-    let word_doc = cfbf.read_stream("WordDocument").ok_or_else(|| BookError::CorruptArchive {
-        format: "DOC",
-        detail: "falta el flujo 'WordDocument' en el archivo OLE2".to_owned(),
-    })?;
+    let word_doc = cfbf
+        .read_stream("WordDocument")
+        .ok_or_else(|| BookError::CorruptArchive {
+            format: "DOC",
+            detail: "falta el flujo 'WordDocument' en el archivo OLE2".to_owned(),
+        })?;
 
     if word_doc.len() < 12 {
         return Err(BookError::CorruptArchive {

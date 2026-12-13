@@ -16,10 +16,12 @@ impl<'a> HuffCdicDecoder<'a> {
         huff_count: usize,
         label: &'static str,
     ) -> Result<Self, BookError> {
-        let huff = *records.get(huff_idx).ok_or_else(|| BookError::ParseFailure {
-            format: label,
-            detail: "índice de registro HUFF fuera de rango".to_owned(),
-        })?;
+        let huff = *records
+            .get(huff_idx)
+            .ok_or_else(|| BookError::ParseFailure {
+                format: label,
+                detail: "índice de registro HUFF fuera de rango".to_owned(),
+            })?;
         if huff.len() < 24 || &huff[0..4] != b"HUFF" {
             return Err(BookError::ParseFailure {
                 format: label,
@@ -108,7 +110,11 @@ impl<'a> HuffCdicDecoder<'a> {
             if codelen == 0 || codelen > bits_left {
                 break;
             }
-            let code = if codelen == 32 { x } else { x >> (32 - codelen) };
+            let code = if codelen == 32 {
+                x
+            } else {
+                x >> (32 - codelen)
+            };
             let slice = maxcode.saturating_sub(code) as usize;
             bit_pos += codelen;
             bits_left -= codelen;
@@ -127,10 +133,13 @@ impl<'a> HuffCdicDecoder<'a> {
         let mask = (1usize << self.entry_bits) - 1;
         let cdic_idx = slice >> self.entry_bits;
         let entry_idx = slice & mask;
-        let cdic = *self.cdics.get(cdic_idx).ok_or_else(|| BookError::ParseFailure {
-            format: label,
-            detail: "índice CDIC fuera de rango".to_owned(),
-        })?;
+        let cdic = *self
+            .cdics
+            .get(cdic_idx)
+            .ok_or_else(|| BookError::ParseFailure {
+                format: label,
+                detail: "índice CDIC fuera de rango".to_owned(),
+            })?;
         let off_pos = 16 + entry_idx * 2;
         if off_pos + 2 > cdic.len() {
             return Err(BookError::ParseFailure {

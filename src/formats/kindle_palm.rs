@@ -1,19 +1,15 @@
 use std::path::Path;
 
 use crate::container::palmdb::{
-    decode_mobi_bytes, decompress_palmdoc, parse_mobi_record0, read_u16_be,
-    strip_trailing_entries, MobiHeaderInfo, PalmDb,
+    decode_mobi_bytes, decompress_palmdoc, parse_mobi_record0, read_u16_be, strip_trailing_entries,
+    MobiHeaderInfo, PalmDb,
 };
 use crate::encoding::{decode_text_auto, html_to_blocks, plain_text_to_chapters};
 use crate::formats::huffcdic::HuffCdicDecoder;
 use crate::formats::{chapters_from_blocks, fallback_title};
 use crate::model::{Book, BookError, BookFormat, BookMetadata, ViewMode};
 
-pub fn load_mobi_family(
-    path: &Path,
-    data: &[u8],
-    format: BookFormat,
-) -> Result<Book, BookError> {
+pub fn load_mobi_family(path: &Path, data: &[u8], format: BookFormat) -> Result<Book, BookError> {
     let label = format.label();
     let pdb = PalmDb::parse(data, label)?;
     let (info, start_rec) = select_mobi_header(&pdb, format, label)?;
@@ -80,10 +76,12 @@ fn decompress_mobi_records(
             }
         }
         17480 => {
-            let huff_idx = info.huff_record_index.ok_or_else(|| BookError::ParseFailure {
-                format: label,
-                detail: "faltan tablas HUFF/CDIC para descompresión 17480".to_owned(),
-            })?;
+            let huff_idx = info
+                .huff_record_index
+                .ok_or_else(|| BookError::ParseFailure {
+                    format: label,
+                    detail: "faltan tablas HUFF/CDIC para descompresión 17480".to_owned(),
+                })?;
             let decoder =
                 HuffCdicDecoder::parse(all_records, huff_idx, info.huff_record_count, label)?;
             for rec in text_records {
@@ -117,7 +115,13 @@ fn load_palmdoc_pdb(path: &Path, pdb: &PalmDb<'_>) -> Result<Book, BookError> {
             }
         }
     }
-    build_reflow_book(path, BookFormat::Pdb, info.metadata, &decode_text_auto(&raw), "PDB")
+    build_reflow_book(
+        path,
+        BookFormat::Pdb,
+        info.metadata,
+        &decode_text_auto(&raw),
+        "PDB",
+    )
 }
 
 fn load_ztxt_pdb(path: &Path, pdb: &PalmDb<'_>) -> Result<Book, BookError> {
@@ -146,10 +150,18 @@ fn load_ztxt_pdb(path: &Path, pdb: &PalmDb<'_>) -> Result<Book, BookError> {
 
 fn load_ereader_pdb(path: &Path, pdb: &PalmDb<'_>) -> Result<Book, BookError> {
     let rec0 = pdb.records[0];
-    let compression = if rec0.len() >= 2 { read_u16_be(rec0, 0) } else { 0 };
+    let compression = if rec0.len() >= 2 {
+        read_u16_be(rec0, 0)
+    } else {
+        0
+    };
     let count = if rec0.len() >= 26 {
         let c = read_u16_be(rec0, 24) as usize;
-        if c > 0 { c } else { pdb.records.len().saturating_sub(1) }
+        if c > 0 {
+            c
+        } else {
+            pdb.records.len().saturating_sub(1)
+        }
     } else {
         pdb.records.len().saturating_sub(1)
     };
@@ -236,7 +248,11 @@ fn build_reflow_book(
 }
 
 fn looks_like_html(text: &str) -> bool {
-    let sample: String = text.chars().take(1024).collect::<String>().to_ascii_lowercase();
+    let sample: String = text
+        .chars()
+        .take(1024)
+        .collect::<String>()
+        .to_ascii_lowercase();
     sample.contains("<html")
         || sample.contains("<body")
         || sample.contains("<p>")

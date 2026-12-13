@@ -23,9 +23,11 @@ pub fn render_welcome(
                 ui.label(RichText::new("OmniBook").size(34.0).strong());
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Lector universal en Rust para 20 formatos de libros y documentos")
-                        .size(15.0)
-                        .color(pal.muted),
+                    RichText::new(
+                        "Lector universal en Rust para 20 formatos de libros y documentos",
+                    )
+                    .size(15.0)
+                    .color(pal.muted),
                 );
                 ui.add_space(18.0);
 
@@ -76,7 +78,11 @@ pub fn render_welcome(
                 ui.separator();
                 ui.add_space(10.0);
                 ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-                    ui.label(RichText::new("Formatos compatibles (20)").strong().size(16.0));
+                    ui.label(
+                        RichText::new("Formatos compatibles (20)")
+                            .strong()
+                            .size(16.0),
+                    );
                 });
                 ui.add_space(8.0);
 
@@ -93,12 +99,17 @@ pub fn render_welcome(
                                 .show(ui, |ui| {
                                     ui.set_min_width(155.0);
                                     ui.label(
-                                        RichText::new(format!(".{}", spec.extension.to_uppercase()))
-                                            .strong()
-                                            .color(pal.accent),
+                                        RichText::new(format!(
+                                            ".{}",
+                                            spec.extension.to_uppercase()
+                                        ))
+                                        .strong()
+                                        .color(pal.accent),
                                     );
                                     ui.label(RichText::new(spec.label).size(12.0));
-                                    ui.label(RichText::new(spec.category).size(11.0).color(pal.muted));
+                                    ui.label(
+                                        RichText::new(spec.category).size(11.0).color(pal.muted),
+                                    );
                                 });
                             if idx % 4 == 3 {
                                 ui.end_row();

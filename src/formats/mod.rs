@@ -25,7 +25,10 @@ pub fn detect_format(path: &Path, bytes: &[u8]) -> Option<BookFormat> {
     if let Some(fmt) = BookFormat::from_path(path) {
         return Some(fmt);
     }
-    if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
+    if bytes[..bytes.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
+    {
         return Some(BookFormat::Pdf);
     }
     if bytes.starts_with(b"AT&TFORM") {
@@ -93,13 +96,16 @@ fn sniff_zip_format(bytes: &[u8]) -> Option<BookFormat> {
         return Some(BookFormat::Odt);
     }
     if has("FixedDocumentSequence.fdseq")
-        || names
-            .iter()
-            .any(|n| n.to_ascii_lowercase().ends_with(".fpage") || n.to_ascii_lowercase().ends_with(".fdoc"))
+        || names.iter().any(|n| {
+            n.to_ascii_lowercase().ends_with(".fpage") || n.to_ascii_lowercase().ends_with(".fdoc")
+        })
     {
         return Some(BookFormat::Xps);
     }
-    if names.iter().any(|n| comics_render::is_supported_image(Path::new(n))) {
+    if names
+        .iter()
+        .any(|n| comics_render::is_supported_image(Path::new(n)))
+    {
         return Some(BookFormat::Cbz);
     }
     None
