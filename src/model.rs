@@ -262,8 +262,16 @@ impl Block {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TocEntry {
+    pub title: String,
+    pub level: u8,
+    pub page_index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chapter {
     pub title: String,
+    pub page_index: Option<usize>,
     pub blocks: Vec<Block>,
 }
 
@@ -272,6 +280,8 @@ pub enum VisualPageSource {
     InMemory(PageImage),
     PdfPage { path: PathBuf, page_number: usize },
     DjVuPage { path: PathBuf, page_number: usize },
+    CbzEntry { path: PathBuf, entry_name: String },
+    CbrEntry { path: PathBuf, entry_name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +294,7 @@ pub struct VisualPageRef {
 pub struct SearchHit {
     pub chapter_index: usize,
     pub block_index: usize,
+    pub page_index: Option<usize>,
     pub snippet: String,
 }
 
@@ -294,6 +305,7 @@ pub struct Book {
     pub metadata: BookMetadata,
     pub chapters: Vec<Chapter>,
     pub visual_pages: Vec<VisualPageRef>,
+    pub toc: Vec<TocEntry>,
     pub preferred_view: ViewMode,
     pub warnings: Vec<String>,
 }
@@ -330,7 +342,8 @@ impl Book {
     }
 
     pub fn search(&self, query: &str) -> Vec<SearchHit> {
-        let needle = query.trim().to_lowercase();
+        const MAX_SEARCH_HITS: usize = 250;
+        let needle = crate::study::fold_for_search(query.trim());
         if needle.is_empty() {
             return Vec::new();
         }
@@ -338,14 +351,16 @@ impl Book {
         for (chapter_index, chapter) in self.chapters.iter().enumerate() {
             for (block_index, block) in chapter.blocks.iter().enumerate() {
                 let Some(text) = block.text() else { continue };
-                let lower = text.to_lowercase();
-                if lower.contains(&needle) {
-                    let snippet = truncate_snippet(text, 120);
+                if let Some(snippet) = crate::study::find_centered_snippet(text, &needle, 128) {
                     hits.push(SearchHit {
                         chapter_index,
                         block_index,
+                        page_index: chapter.page_index,
                         snippet,
                     });
+                    if hits.len() >= MAX_SEARCH_HITS {
+                        return hits;
+                    }
                 }
             }
         }
@@ -359,17 +374,6 @@ impl Book {
             .filter_map(Block::text)
             .map(|t| t.split_whitespace().count())
             .sum()
-    }
-}
-
-fn truncate_snippet(text: &str, max_chars: usize) -> String {
-    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = clean.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
     }
 }
 

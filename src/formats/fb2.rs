@@ -282,6 +282,7 @@ fn finalize_fb2(
         if !blocks.is_empty() {
             chapters.push(Chapter {
                 title: buf.title.unwrap_or_else(|| format!("Sección {}", idx + 1)),
+                page_index: None,
                 blocks,
             });
         }
@@ -305,6 +306,7 @@ fn finalize_fb2(
         metadata,
         chapters,
         visual_pages,
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })

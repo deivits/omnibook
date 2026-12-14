@@ -66,6 +66,7 @@ pub fn load_doc(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         },
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })

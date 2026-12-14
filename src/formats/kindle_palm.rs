@@ -242,6 +242,7 @@ fn build_reflow_book(
         metadata,
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })

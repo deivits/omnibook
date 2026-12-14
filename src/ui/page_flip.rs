@@ -1,5 +1,7 @@
 use std::f32::consts::PI;
 
+use egui::{Pos2, Rect, Vec2};
+
 const FLIP_SPEED_PER_SEC: f32 = 3.2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,4 +218,76 @@ pub fn compute_leaf_columns(
     }
 
     (cols, showing_back)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BookSpreadLayout {
+    pub page_w: f32,
+    pub page_h: f32,
+    pub spine_x: f32,
+    pub book_top: f32,
+    pub left_rect: Rect,
+    pub right_rect: Rect,
+    /// Visual and interactive bounds: solo centered cover at spread 0, two-page spread when open.
+    pub book_rect: Rect,
+    /// `0.0` = closed solo cover, `1.0` = open two-page spread.
+    pub open_t: f32,
+    /// True only when a left page face belongs underneath (false on cover and cover open/close).
+    pub show_left_face: bool,
+}
+
+/// Computes responsive virtual-book geometry: centered solo front cover on spread 0,
+/// smoothly gliding into a centered two-page spread as the cover opens.
+pub fn compute_book_spread_layout(
+    desk_rect: Rect,
+    spread_index: usize,
+    active_flip: Option<(FlipDirection, f32)>,
+) -> BookSpreadLayout {
+    let max_w = (desk_rect.width() - 56.0).max(320.0);
+    let max_h = (desk_rect.height() - 32.0).max(220.0);
+    let mut book_w = max_w;
+    let mut book_h = book_w / 1.42;
+    if book_h > max_h {
+        book_h = max_h;
+        book_w = book_h * 1.42;
+    }
+    let page_w = (book_w * 0.5).floor();
+    let page_h = book_h.floor();
+
+    let (open_t, show_left_face) = match (spread_index, active_flip) {
+        (0, None) => (0.0_f32, false),
+        (0, Some((FlipDirection::Forward, p))) => (p.clamp(0.0, 1.0), false),
+        (1, Some((FlipDirection::Backward, p))) => ((1.0 - p).clamp(0.0, 1.0), false),
+        _ => (1.0_f32, true),
+    };
+
+    let center_x = desk_rect.center().x;
+    let spine_x = (center_x - page_w * 0.5 * (1.0 - open_t)).round();
+    let book_top = (desk_rect.center().y - page_h * 0.5).round();
+    let left_rect = Rect::from_min_size(
+        Pos2::new(spine_x - page_w, book_top),
+        Vec2::new(page_w, page_h),
+    );
+    let right_rect = Rect::from_min_size(Pos2::new(spine_x, book_top), Vec2::new(page_w, page_h));
+    let left_board_frac = if show_left_face {
+        1.0
+    } else {
+        ((open_t - 0.48) / 0.52).clamp(0.0, 1.0)
+    };
+    let book_rect = Rect::from_min_max(
+        Pos2::new(spine_x - page_w * left_board_frac, book_top),
+        right_rect.right_bottom(),
+    );
+
+    BookSpreadLayout {
+        page_w,
+        page_h,
+        spine_x,
+        book_top,
+        left_rect,
+        right_rect,
+        book_rect,
+        open_t,
+        show_left_face,
+    }
 }

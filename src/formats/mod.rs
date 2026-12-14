@@ -1,9 +1,10 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::container::cfbf::is_cfbf_bytes;
 use crate::container::zip_reader::{is_zip_bytes, ZipArchive};
-use crate::encoding::decode_text_auto;
+use crate::encoding::{decode_text_auto, natural_cmp};
 use crate::model::{Block, Book, BookError, BookFormat, Chapter, PageImage, VisualPageSource};
 
 mod comics_render;
@@ -13,6 +14,7 @@ pub mod kfx_lit;
 pub mod kindle_palm;
 pub mod legacy_word;
 mod lit;
+mod pdf_structure;
 pub mod text_based;
 pub mod visual_docs;
 pub mod xml_books;
@@ -143,6 +145,82 @@ pub fn open_book(path: &Path) -> Result<Book, BookError> {
     }
 }
 
+pub fn open_book_fast(path: &Path) -> Result<Book, BookError> {
+    match BookFormat::from_path(path) {
+        Some(BookFormat::Pdf) if find_tool("pdftoppm") => visual_docs::load_pdf_fast(path),
+        Some(BookFormat::Cbz) => comics_render::load_cbz_from_file(path),
+        _ => open_book(path),
+    }
+}
+
+pub fn extract_pdf_chapters(path: &Path, title: &str) -> Vec<Chapter> {
+    visual_docs::extract_pdf_chapters(path, title)
+}
+
+/// Recursively discovers all supported books inside a mix of files and directories.
+pub fn scan_books_in_paths(inputs: &[PathBuf]) -> Vec<PathBuf> {
+    const MAX_DEPTH: usize = 12;
+    let mut visited_dirs = HashSet::new();
+    let mut seen_files = HashSet::new();
+    let mut found = Vec::new();
+
+    for input in inputs {
+        if input.is_dir() {
+            walk_books_dir(
+                input,
+                0,
+                MAX_DEPTH,
+                &mut visited_dirs,
+                &mut seen_files,
+                &mut found,
+            );
+        } else if input.is_file() && BookFormat::from_path(input).is_some() {
+            let key = std::fs::canonicalize(input).unwrap_or_else(|_| input.clone());
+            if seen_files.insert(key) {
+                found.push(input.clone());
+            }
+        }
+    }
+
+    found.sort_by(|a, b| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+    found
+}
+
+fn walk_books_dir(
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    visited_dirs: &mut HashSet<PathBuf>,
+    seen_files: &mut HashSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
+    if depth > max_depth {
+        return;
+    }
+    let dir_key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if !visited_dirs.insert(dir_key) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            walk_books_dir(&path, depth + 1, max_depth, visited_dirs, seen_files, out);
+        } else if path.is_file() && BookFormat::from_path(&path).is_some() {
+            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if seen_files.insert(key) {
+                out.push(path);
+            }
+        }
+    }
+}
+
 pub fn render_visual_page(source: &VisualPageSource, dpi: u16) -> Result<PageImage, BookError> {
     visual_docs::render_visual_page(source, dpi)
 }
@@ -182,6 +260,7 @@ pub(crate) fn chapters_from_blocks(blocks: Vec<Block>, default_title: &str) -> V
             if !current_blocks.is_empty() {
                 chapters.push(Chapter {
                     title: current_title,
+                    page_index: None,
                     blocks: std::mem::take(&mut current_blocks),
                 });
             }
@@ -193,6 +272,7 @@ pub(crate) fn chapters_from_blocks(blocks: Vec<Block>, default_title: &str) -> V
     if !current_blocks.is_empty() {
         chapters.push(Chapter {
             title: current_title,
+            page_index: None,
             blocks: current_blocks,
         });
     }

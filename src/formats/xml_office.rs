@@ -33,6 +33,7 @@ pub fn load_docx(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         metadata,
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })
@@ -60,6 +61,7 @@ pub fn load_odt(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         metadata,
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })
@@ -84,6 +86,7 @@ pub fn load_xps(path: &Path, data: &[u8]) -> Result<Book, BookError> {
             if !blocks.is_empty() {
                 chapters.push(Chapter {
                     title: format!("Página {}", idx + 1),
+                    page_index: Some(idx),
                     blocks,
                 });
             }
@@ -98,6 +101,7 @@ pub fn load_xps(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         metadata,
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })

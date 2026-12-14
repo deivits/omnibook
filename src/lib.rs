@@ -5,4 +5,6 @@ pub mod encoding;
 pub mod formats;
 pub mod library;
 pub mod model;
+pub mod study;
 pub mod ui;
+pub mod workers;

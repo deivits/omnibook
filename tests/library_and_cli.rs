@@ -111,19 +111,19 @@ fn library_recent_mru_caps_at_25_and_manages_bookmarks() {
     assert!(state.has_bookmark(&first, 2, 4));
     assert!(!state.has_bookmark(&first, 0, 0));
 
-    for idx in 1..25 {
+    for idx in 1..30 {
         let p = work.file(&format!("book_{idx}.txt"));
         assert_eq!(
             state.record_open(&p, &format!("Libro {idx}"), "txt"),
             (0, 0)
         );
     }
-    assert_eq!(state.recent.len(), 25);
+    assert_eq!(state.recent.len(), 30);
 
     let restored = state.record_open(&first, "Libro 0 Actualizado", "epub");
     assert_eq!(restored, (2, 4));
     assert_eq!(state.recent[0].title, "Libro 0 Actualizado");
-    assert_eq!(state.recent.len(), 25);
+    assert_eq!(state.recent.len(), 30);
     assert!(state.has_bookmark(&first, 2, 4));
 
     assert!(!state.toggle_bookmark(&first, "Marca A".into(), 2, 4));
@@ -139,7 +139,7 @@ fn library_recent_mru_caps_at_25_and_manages_bookmarks() {
 
     let extra = work.file("book_extra.pdf");
     state.record_open(&extra, "Extra", "pdf");
-    assert_eq!(state.recent.len(), 25);
+    assert_eq!(state.recent.len(), 31);
     assert_eq!(state.recent[0].title, "Extra");
 }
 

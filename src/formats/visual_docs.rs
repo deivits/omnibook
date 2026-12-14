@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::process::Command;
@@ -7,10 +8,108 @@ use flate2::read::ZlibDecoder;
 use crate::encoding::{decode_cp1252, decode_text_auto, plain_text_to_chapters};
 use crate::formats::{fallback_title, find_subslice, find_tool};
 use crate::model::{
-    Book, BookError, BookFormat, BookMetadata, ViewMode, VisualPageRef, VisualPageSource,
+    Book, BookError, BookFormat, BookMetadata, Chapter, ViewMode, VisualPageRef, VisualPageSource,
 };
 
 pub use super::comics_render::{load_cbr, load_cbz, render_visual_page};
+pub use super::pdf_structure::{
+    extract_pdf_outline, parse_pdftohtml_outline, pdf_text_to_page_chapters,
+};
+
+pub(crate) fn read_pdfinfo_summary(path: &Path) -> Option<(Option<String>, Option<String>, usize)> {
+    let text = run_stdout_tool("pdfinfo", &[path.to_string_lossy().as_ref()])?;
+    let mut title = None;
+    let mut author = None;
+    let mut pages = 0usize;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Title:") {
+            let v = rest.trim();
+            if !v.is_empty() {
+                title = Some(v.to_owned());
+            }
+        } else if let Some(rest) = line.strip_prefix("Author:") {
+            let v = rest.trim();
+            if !v.is_empty() {
+                author = Some(v.to_owned());
+            }
+        } else if let Some(rest) = line.strip_prefix("Pages:") {
+            if let Ok(n) = rest.trim().parse::<usize>() {
+                pages = n;
+            }
+        }
+    }
+    Some((title, author, pages))
+}
+
+/// Fast interactive PDF open: validates header, reads pdfinfo metadata, and defers pdftotext.
+pub fn load_pdf_fast(path: &Path) -> Result<Book, BookError> {
+    let mut file = File::open(path).map_err(|source| BookError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut head = [0u8; 1024];
+    let n = file.read(&mut head).map_err(|source| BookError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if find_subslice(&head[..n], b"%PDF-").is_none() {
+        return Err(BookError::ParseFailure {
+            format: "PDF",
+            detail: "cabecera '%PDF-' no encontrada".to_owned(),
+        });
+    }
+
+    let summary = read_pdfinfo_summary(path);
+    let (meta_title, author, info_pages) = summary.unwrap_or((None, None, 0));
+    let page_count = if info_pages > 0 {
+        info_pages
+    } else {
+        let data = std::fs::read(path).map_err(|source| BookError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        count_pdf_pages_native(&data)
+    };
+    let visual_pages = build_pdf_visual_pages(path, page_count);
+    if visual_pages.is_empty() {
+        return Err(BookError::EmptyDocument { format: "PDF" });
+    }
+    let toc = extract_pdf_outline(path);
+    Ok(Book {
+        source_path: path.to_path_buf(),
+        format: BookFormat::Pdf,
+        metadata: BookMetadata {
+            title: meta_title.unwrap_or_else(|| fallback_title(path)),
+            author,
+            ..Default::default()
+        },
+        chapters: Vec::new(),
+        visual_pages,
+        toc,
+        preferred_view: ViewMode::VisualPages,
+        warnings: Vec::new(),
+    })
+}
+
+/// Extracts page-mapped searchable chapters from a PDF off the UI critical path.
+pub fn extract_pdf_chapters(path: &Path, title: &str) -> Vec<Chapter> {
+    if let Some(raw) = run_stdout_tool(
+        "pdftotext",
+        &["-enc", "UTF-8", &path.to_string_lossy(), "-"],
+    ) {
+        let paged = pdf_text_to_page_chapters(&raw, title);
+        if !paged.is_empty() {
+            return paged;
+        }
+    }
+    if let Ok(data) = std::fs::read(path) {
+        let native = extract_pdf_text_native(&data);
+        if !native.trim().is_empty() {
+            return pdf_text_to_page_chapters(&native, title);
+        }
+    }
+    Vec::new()
+}
 
 pub fn load_pdf(path: &Path, data: &[u8]) -> Result<Book, BookError> {
     let head = &data[..data.len().min(1024)];
@@ -21,27 +120,25 @@ pub fn load_pdf(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         });
     }
 
-    let page_count = count_pdf_pages(path, data);
-    let mut text = run_stdout_tool(
+    let (meta_title, author, info_pages) = read_pdfinfo_summary(path).unwrap_or((None, None, 0));
+    let page_count = if info_pages > 0 {
+        info_pages
+    } else {
+        count_pdf_pages_native(data)
+    };
+    let title = meta_title.unwrap_or_else(|| fallback_title(path));
+    let mut chapters = run_stdout_tool(
         "pdftotext",
         &["-enc", "UTF-8", &path.to_string_lossy(), "-"],
     )
+    .map(|raw| pdf_text_to_page_chapters(&raw, &title))
     .unwrap_or_default();
-    if text.trim().is_empty() {
-        text = extract_pdf_text_native(data);
+    if chapters.is_empty() {
+        let native = extract_pdf_text_native(data);
+        chapters = pdf_text_to_page_chapters(&native, &title);
     }
-
-    let title = fallback_title(path);
-    let chapters = plain_text_to_chapters(&text, &title);
-    let visual_pages = (1..=page_count)
-        .map(|n| VisualPageRef {
-            label: format!("Página {n}"),
-            source: VisualPageSource::PdfPage {
-                path: path.to_path_buf(),
-                page_number: n,
-            },
-        })
-        .collect::<Vec<_>>();
+    let visual_pages = build_pdf_visual_pages(path, page_count);
+    let toc = extract_pdf_outline(path);
 
     if chapters.is_empty() && visual_pages.is_empty() {
         return Err(BookError::EmptyDocument { format: "PDF" });
@@ -57,13 +154,27 @@ pub fn load_pdf(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         format: BookFormat::Pdf,
         metadata: BookMetadata {
             title,
+            author,
             ..Default::default()
         },
         chapters,
         visual_pages,
+        toc,
         preferred_view,
         warnings: Vec::new(),
     })
+}
+
+fn build_pdf_visual_pages(path: &Path, page_count: usize) -> Vec<VisualPageRef> {
+    (1..=page_count)
+        .map(|n| VisualPageRef {
+            label: format!("Página {n}"),
+            source: VisualPageSource::PdfPage {
+                path: path.to_path_buf(),
+                page_number: n,
+            },
+        })
+        .collect()
 }
 
 pub fn load_djvu(path: &Path, data: &[u8]) -> Result<Book, BookError> {
@@ -117,23 +228,13 @@ pub fn load_djvu(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         },
         chapters,
         visual_pages,
+        toc: Vec::new(),
         preferred_view,
         warnings: Vec::new(),
     })
 }
 
-fn count_pdf_pages(path: &Path, data: &[u8]) -> usize {
-    if let Some(info) = run_stdout_tool("pdfinfo", &[path.to_string_lossy().as_ref()]) {
-        for line in info.lines() {
-            if let Some(rest) = line.strip_prefix("Pages:") {
-                if let Ok(n) = rest.trim().parse::<usize>() {
-                    if n > 0 {
-                        return n;
-                    }
-                }
-            }
-        }
-    }
+fn count_pdf_pages_native(data: &[u8]) -> usize {
     let mut leaf_pages = 0usize;
     let mut i = 0usize;
     while i < data.len() {

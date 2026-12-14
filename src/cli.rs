@@ -2,7 +2,9 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use crate::formats::{external_tool_status, open_book};
+use crate::library::LibraryState;
 use crate::model::{BookError, BookFormat, ViewMode};
+use crate::study::{format_study_notes_markdown, today_iso};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
@@ -10,6 +12,7 @@ pub enum CliAction {
     ListFormats,
     Inspect(PathBuf),
     DumpText(PathBuf),
+    ExportNotes(PathBuf),
     ShowHelp,
 }
 
@@ -27,6 +30,10 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, 
             .next()
             .map(|p| CliAction::DumpText(PathBuf::from(p)))
             .ok_or_else(|| "falta la ruta después de --dump-text".to_owned()),
+        Some("--export-notes") => iter
+            .next()
+            .map(|p| CliAction::ExportNotes(PathBuf::from(p)))
+            .ok_or_else(|| "falta la ruta después de --export-notes".to_owned()),
         Some(path) => Ok(CliAction::LaunchGui(Some(PathBuf::from(path)))),
     }
 }
@@ -40,6 +47,7 @@ pub fn format_help() -> String {
         "  omnibook --formats           Lista los 20 formatos soportados y herramientas del sistema",
         "  omnibook --inspect <ARCHIVO> Muestra metadatos, capítulos y páginas del libro",
         "  omnibook --dump-text <ARCHIVO> Extrae todo el texto plano del libro a stdout",
+        "  omnibook --export-notes <ARCHIVO> Exporta notas y marcadores del libro en Markdown",
         "  omnibook -h, --help          Muestra esta ayuda",
     ]
     .join("\n")
@@ -97,6 +105,9 @@ pub fn inspect_book_report(path: &Path) -> Result<String, BookError> {
     let _ = writeln!(out, "Palabras:     {}", book.total_words());
     let _ = writeln!(out, "Págs. visual: {}", book.visual_pages.len());
 
+    if !book.toc.is_empty() {
+        let _ = writeln!(out, "Índice TOC:   {} entradas", book.toc.len());
+    }
     if !book.chapters.is_empty() {
         out.push_str("\nÍndice de capítulos:\n");
         for (idx, chapter) in book.chapters.iter().enumerate() {
@@ -115,6 +126,21 @@ pub fn inspect_book_report(path: &Path) -> Result<String, BookError> {
 pub fn dump_book_text(path: &Path) -> Result<String, BookError> {
     let book = open_book(path)?;
     Ok(book.full_plain_text())
+}
+
+pub fn export_book_notes_markdown(path: &Path) -> Result<String, BookError> {
+    let book = open_book(path)?;
+    let lib = LibraryState::load_default();
+    let bookmarks = lib.bookmarks_for(path);
+    let notes = lib.notes_for(path);
+    Ok(format_study_notes_markdown(
+        book.display_title(),
+        book.metadata.author.as_deref(),
+        path,
+        bookmarks,
+        notes,
+        &today_iso(),
+    ))
 }
 
 pub fn run_cli(action: CliAction) -> i32 {
@@ -144,6 +170,16 @@ pub fn run_cli(action: CliAction) -> i32 {
             }
             Err(err) => {
                 eprintln!("Error al extraer texto de '{}': {err}", path.display());
+                1
+            }
+        },
+        CliAction::ExportNotes(path) => match export_book_notes_markdown(&path) {
+            Ok(md) => {
+                print!("{md}");
+                0
+            }
+            Err(err) => {
+                eprintln!("Error al exportar notas de '{}': {err}", path.display());
                 1
             }
         },

@@ -2,12 +2,14 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 
-use crate::formats::{open_book, render_visual_page};
+use crate::formats::visual_docs::read_pdfinfo_summary;
+use crate::formats::{open_book_fast, render_visual_page};
 use crate::model::{Block, Book, BookError, PageImage};
 
 pub const COVER_MAX_W: u32 = 260;
@@ -58,7 +60,7 @@ pub fn extract_book_cover(book_path: &Path, cache_dir: &Path) -> Result<CoverSum
         }
     }
 
-    let book = open_book(book_path)?;
+    let book = open_book_fast(book_path)?;
     let first_page_excerpt = build_excerpt(&book);
     let total_pages = if !book.visual_pages.is_empty() {
         book.visual_pages.len()
@@ -120,7 +122,9 @@ fn extract_pdf_cover_fast(
     let Some(cover_image) = cover_image else {
         return Ok(None);
     };
-    let (title, author, total_pages) = read_pdfinfo_summary(book_path);
+    let (title, author, total_pages) = read_pdfinfo_summary(book_path)
+        .map(|(t, a, p)| (t, a, p.max(1)))
+        .unwrap_or((None, None, 1));
     let fallback = book_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -135,37 +139,6 @@ fn extract_pdf_cover_fast(
         total_pages,
         cover_image: Some(cover_image),
     }))
-}
-
-fn read_pdfinfo_summary(path: &Path) -> (Option<String>, Option<String>, usize) {
-    let Ok(out) = std::process::Command::new("pdfinfo").arg(path).output() else {
-        return (None, None, 1);
-    };
-    if !out.status.success() {
-        return (None, None, 1);
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut title = None;
-    let mut author = None;
-    let mut pages = 1usize;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("Title:") {
-            let v = rest.trim();
-            if !v.is_empty() {
-                title = Some(v.to_owned());
-            }
-        } else if let Some(rest) = line.strip_prefix("Author:") {
-            let v = rest.trim();
-            if !v.is_empty() {
-                author = Some(v.to_owned());
-            }
-        } else if let Some(rest) = line.strip_prefix("Pages:") {
-            if let Ok(n) = rest.trim().parse::<usize>() {
-                pages = n.max(1);
-            }
-        }
-    }
-    (title, author, pages)
 }
 
 fn build_excerpt(book: &Book) -> String {
@@ -291,23 +264,38 @@ fn write_png_atomic(cache_path: &Path, img: &PageImage) -> Result<(), String> {
 pub struct CoverWorker {
     tx: Sender<PathBuf>,
     rx: Receiver<(PathBuf, Result<CoverSummary, String>)>,
+    repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
 }
 
 impl CoverWorker {
     pub fn new(cache_dir: PathBuf) -> Self {
         let (req_tx, req_rx) = mpsc::channel::<PathBuf>();
         let (res_tx, res_rx) = mpsc::channel::<(PathBuf, Result<CoverSummary, String>)>();
+        let repaint_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+        let worker_ctx = Arc::clone(&repaint_ctx);
         thread::spawn(move || {
             while let Ok(path) = req_rx.recv() {
                 let outcome = extract_book_cover(&path, &cache_dir).map_err(|e| e.to_string());
                 if res_tx.send((path, outcome)).is_err() {
                     break;
                 }
+                if let Ok(guard) = worker_ctx.lock() {
+                    if let Some(ctx) = guard.as_ref() {
+                        ctx.request_repaint();
+                    }
+                }
             }
         });
         Self {
             tx: req_tx,
             rx: res_rx,
+            repaint_ctx,
+        }
+    }
+
+    pub fn attach_repaint_ctx(&self, ctx: egui::Context) {
+        if let Ok(mut guard) = self.repaint_ctx.lock() {
+            *guard = Some(ctx);
         }
     }
 

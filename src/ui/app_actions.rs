@@ -1,98 +1,46 @@
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::mpsc;
-use std::time::Duration;
-
 use egui::Key;
 
-use crate::model::{BookFormat, ViewMode};
+use crate::model::ViewMode;
+use crate::study::{
+    default_notes_export_path, export_study_notes_to_file, format_study_notes_markdown, today_iso,
+    StudyNote,
+};
 use crate::ui::page_flip::FlipDirection;
+use crate::ui::sidebar::SidebarTab;
+use crate::ui::study_panel::StudyAction;
 use crate::ui::virtual_book::VirtualBookState;
 use crate::ui::{AppScreen, OmniBookApp};
+use crate::workers::BookLoadEvent;
 
 impl OmniBookApp {
-    pub(crate) fn add_books_to_shelf(&mut self, paths: &[PathBuf]) {
-        for path in paths {
-            let title = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Sin título")
-                .to_owned();
-            let ext = BookFormat::from_path(path)
-                .map_or_else(|| "txt", |f| f.extension())
-                .to_owned();
-            self.library
-                .upsert_shelf_book(path, &title, None, &ext, String::new(), 0);
-            if self.pending_covers.insert(path.clone()) {
-                self.cover_worker.request(path.clone());
-            }
-        }
-        let _ = self.library.save_default();
-    }
-
-    pub(crate) fn spawn_file_picker(&mut self, open_immediately: bool) {
-        if self.pending_file_rx.is_some() {
-            return;
-        }
-        self.picker_opens_immediately = open_immediately;
-        let (tx, rx) = mpsc::channel();
-        self.pending_file_rx = Some(rx);
-        let filter = build_zenity_filter();
-        std::thread::spawn(move || {
-            let result = match Command::new("zenity")
-                .args([
-                    "--file-selection",
-                    "--multiple",
-                    "--separator=\n",
-                    "--title=Abrir libros en OmniBook",
-                    &filter,
-                    "--file-filter=Todos los archivos | *",
-                ])
-                .output()
-            {
-                Ok(out) if out.status.success() => {
-                    let paths = String::from_utf8_lossy(&out.stdout)
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(PathBuf::from)
-                        .collect();
-                    Ok(paths)
-                }
-                Ok(_) => Ok(Vec::new()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(
-                    "No se encontró 'zenity'. Escribe la ruta en la barra superior o arrastra el archivo."
-                        .to_owned(),
-                ),
-                Err(err) => Err(format!("Error al abrir selector de archivos: {err}")),
-            };
-            let _ = tx.send(result);
-        });
-    }
-
-    pub(crate) fn poll_file_picker(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.pending_file_rx else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(Ok(paths)) => {
-                self.pending_file_rx = None;
-                if !paths.is_empty() {
-                    self.add_books_to_shelf(&paths);
-                    if self.picker_opens_immediately {
-                        if let Some(first) = paths.first() {
-                            self.open_book_path(first);
+    pub(crate) fn poll_book_loader(&mut self) {
+        while let Some(event) = self.book_loader.try_recv() {
+            match event {
+                BookLoadEvent::Opened { request_id, result } => {
+                    if self.active_book_req_id != Some(request_id) {
+                        continue;
+                    }
+                    match result {
+                        Ok(book) => self.apply_loaded_book(*book),
+                        Err(err) => {
+                            self.loading_book_name = None;
+                            self.status_error = Some(err.to_string());
                         }
                     }
                 }
-            }
-            Ok(Err(msg)) => {
-                self.pending_file_rx = None;
-                self.status_error = Some(msg);
-            }
-            Err(mpsc::TryRecvError::Disconnected) => self.pending_file_rx = None,
-            Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(120));
+                BookLoadEvent::ChaptersReady {
+                    request_id,
+                    chapters,
+                } => {
+                    if self.active_book_req_id != Some(request_id) {
+                        continue;
+                    }
+                    if let Some(book) = &mut self.book {
+                        book.chapters = chapters;
+                        self.book_word_count = book.total_words();
+                        self.search.invalidate();
+                    }
+                }
             }
         }
     }
@@ -119,9 +67,6 @@ impl OmniBookApp {
         }
         if updated {
             let _ = self.library.save_default();
-        }
-        if !self.pending_covers.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
 
@@ -220,14 +165,117 @@ impl OmniBookApp {
         let _ = self.library.save_default();
     }
 
+    pub(crate) fn open_note_composer(&mut self, block_index: Option<usize>, quote: String) {
+        self.sidebar_open = true;
+        self.sidebar_tab = SidebarTab::Study;
+        self.focus_mode = false;
+        self.note_composer
+            .open_new(self.chapter_index, self.page_index, block_index, quote);
+    }
+
+    pub(crate) fn handle_study_action(&mut self, ctx: &egui::Context, action: StudyAction) {
+        let Some((path, title, author, uses_visual)) = self.book.as_ref().map(|b| {
+            (
+                b.source_path.clone(),
+                b.display_title().to_owned(),
+                b.metadata.author.clone(),
+                VirtualBookState::uses_visual_spreads(b),
+            )
+        }) else {
+            return;
+        };
+        let export_md = |lib: &crate::library::LibraryState| {
+            format_study_notes_markdown(
+                &title,
+                author.as_deref(),
+                &path,
+                lib.bookmarks_for(&path),
+                lib.notes_for(&path),
+                &today_iso(),
+            )
+        };
+        match action {
+            StudyAction::SaveNote {
+                editing_id,
+                chapter_index,
+                page_index,
+                block_index,
+                quote,
+                note,
+                color,
+            } => {
+                if let Some(id) = editing_id {
+                    self.library.update_note(&path, id, note, color);
+                } else {
+                    self.library.add_note(
+                        &path,
+                        StudyNote {
+                            id: 0,
+                            chapter_index,
+                            page_index,
+                            block_index,
+                            quote,
+                            note,
+                            color,
+                            created_at: today_iso(),
+                        },
+                    );
+                }
+                let _ = self.library.save_default();
+                self.status_info = Some("Nota guardada.".to_owned());
+            }
+            StudyAction::DeleteNote(id) => {
+                if self.library.remove_note(&path, id) {
+                    let _ = self.library.save_default();
+                }
+            }
+            StudyAction::JumpLocation {
+                chapter_index,
+                page_index,
+                block_index,
+            } => {
+                self.jump_to_bookmark(chapter_index, page_index);
+                if let Some(blk) = block_index {
+                    if self.view_mode == ViewMode::VirtualBook && !uses_visual {
+                        if let Some(pg) = self.virtual_book.sync_to_block(chapter_index, blk) {
+                            self.page_index = pg;
+                            self.sync_position();
+                        }
+                    } else if self.view_mode == ViewMode::ReflowText {
+                        self.scroll_to_block = Some(blk);
+                    }
+                }
+            }
+            StudyAction::RemoveBookmark(idx) => {
+                self.library.remove_bookmark(&path, idx);
+                let _ = self.library.save_default();
+            }
+            StudyAction::CopyMarkdown => {
+                ctx.copy_text(export_md(&self.library));
+                self.status_info = Some("Cuaderno copiado en formato Markdown.".to_owned());
+            }
+            StudyAction::ExportMarkdown => {
+                let out_path = default_notes_export_path(&title);
+                match export_study_notes_to_file(&out_path, &export_md(&self.library)) {
+                    Ok(()) => {
+                        self.status_info =
+                            Some(format!("Notas exportadas en {}", out_path.display()));
+                    }
+                    Err(err) => self.status_error = Some(format!("Error al exportar notas: {err}")),
+                }
+            }
+        }
+    }
+
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let wants_kb = ctx.wants_keyboard_input();
-        let (open, find, bm, zoom_in, zoom_out, prev, next, esc) = ctx.input(|i| {
+        let (open, find, bm, note, zoom_in, zoom_out, prev, next, esc) = ctx.input(|i| {
             let ctrl = i.modifiers.ctrl || i.modifiers.mac_cmd;
             (
                 ctrl && i.key_pressed(Key::O),
                 ctrl && i.key_pressed(Key::F),
                 ctrl && i.key_pressed(Key::B),
+                ctrl && i.key_pressed(Key::N),
                 ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
                 ctrl && i.key_pressed(Key::Minus),
                 !wants_kb && (i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::PageUp)),
@@ -239,70 +287,73 @@ impl OmniBookApp {
             )
         });
         if open {
-            self.spawn_file_picker(self.screen == AppScreen::Reader);
-        }
-        if find && self.screen == AppScreen::Reader && self.book.is_some() {
-            self.search.open = true;
-            self.search.focus_requested = true;
-        }
-        if bm && self.screen == AppScreen::Reader {
-            self.toggle_current_bookmark();
-        }
-        if zoom_in && self.screen == AppScreen::Reader {
-            self.adjust_scale(1.0);
-        }
-        if zoom_out && self.screen == AppScreen::Reader {
-            self.adjust_scale(-1.0);
+            self.spawn_file_picker(ctx, self.screen == AppScreen::Reader);
         }
         if self.screen == AppScreen::Reader {
-            if prev {
+            let toggle_focus = ctx.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(event, egui::Event::Key {
+                        key: Key::F11,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none())
+                })
+            });
+            if self.book.is_some() && toggle_focus {
+                self.focus_mode = !self.focus_mode;
+            }
+            if find && self.book.is_some() {
+                self.focus_mode = false;
+                self.search.open = true;
+                self.search.focus_requested = true;
+            }
+            if bm {
+                self.toggle_current_bookmark();
+            }
+            if note && self.book.is_some() {
+                self.open_note_composer(None, String::new());
+            }
+            if zoom_in {
+                self.adjust_scale(1.0);
+            }
+            if zoom_out {
+                self.adjust_scale(-1.0);
+            }
+            if prev || next {
+                let dir = if next {
+                    FlipDirection::Forward
+                } else {
+                    FlipDirection::Backward
+                };
                 match self.view_mode {
                     ViewMode::VirtualBook => {
                         if let Some(book) = &self.book {
                             let total = self.virtual_book.current_total_spreads(book);
-                            self.virtual_book.start_flip(FlipDirection::Backward, total);
+                            self.virtual_book.start_flip(dir, total);
                         }
                     }
+                    ViewMode::ReflowText if next => self.set_chapter(self.chapter_index + 1),
                     ViewMode::ReflowText if self.chapter_index > 0 => {
                         self.set_chapter(self.chapter_index - 1)
                     }
+                    ViewMode::VisualPages if next => self.set_page(self.page_index + 1),
                     ViewMode::VisualPages if self.page_index > 0 => {
                         self.set_page(self.page_index - 1)
                     }
                     _ => {}
                 }
             }
-            if next {
-                match self.view_mode {
-                    ViewMode::VirtualBook => {
-                        if let Some(book) = &self.book {
-                            let total = self.virtual_book.current_total_spreads(book);
-                            self.virtual_book.start_flip(FlipDirection::Forward, total);
-                        }
-                    }
-                    ViewMode::ReflowText => self.set_chapter(self.chapter_index + 1),
-                    ViewMode::VisualPages => self.set_page(self.page_index + 1),
-                }
-            }
         }
         if esc {
-            if self.search.open {
+            if self.focus_mode {
+                self.focus_mode = false;
+            } else if self.search.open {
                 self.search.open = false;
             } else if self.screen == AppScreen::Reader {
                 self.screen = AppScreen::Home;
             }
         }
     }
-}
-
-fn build_zenity_filter() -> String {
-    let exts: Vec<String> = BookFormat::all()
-        .iter()
-        .map(|spec| format!("*.{}", spec.extension))
-        .collect();
-    format!(
-        "--file-filter=Libros ({}) | {}",
-        exts.join(" "),
-        exts.join(" ")
-    )
 }

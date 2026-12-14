@@ -55,6 +55,7 @@ pub fn load_kfx(path: &Path, data: &[u8]) -> Result<Book, BookError> {
                     metadata,
                     chapters,
                     visual_pages: Vec::new(),
+                    toc: Vec::new(),
                     preferred_view: ViewMode::ReflowText,
                     warnings: Vec::new(),
                 });
@@ -74,6 +75,7 @@ pub fn load_kfx(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         metadata,
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })

@@ -1,10 +1,14 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-const MAX_RECENT_BOOKS: usize = 25;
+use crate::model::BookFormat;
+use crate::study::{NoteColor, StudyNote};
+
+pub const MAX_LIBRARY_BOOKS: usize = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ReaderTheme {
@@ -12,6 +16,17 @@ pub enum ReaderTheme {
     Paper,
     Sepia,
     Obsidian,
+    Botanical,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryStats {
+    pub total_books: usize,
+    pub in_progress: usize,
+    pub total_bookmarks: usize,
+    pub total_notes: usize,
+    pub total_pages: usize,
+    pub formats: Vec<(String, usize)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -30,11 +45,77 @@ pub struct RecentBook {
     pub page_index: usize,
     pub bookmarks: Vec<Bookmark>,
     #[serde(default)]
+    pub notes: Vec<StudyNote>,
+    #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
     pub first_page_excerpt: String,
     #[serde(default)]
     pub total_pages: usize,
+}
+
+impl RecentBook {
+    fn new_entry(
+        path: String,
+        title: &str,
+        format_ext: &str,
+        author: Option<String>,
+        first_page_excerpt: String,
+        total_pages: usize,
+    ) -> Self {
+        let clean = title.trim();
+        Self {
+            path,
+            title: if clean.is_empty() {
+                "Sin título".to_owned()
+            } else {
+                clean.to_owned()
+            },
+            format_ext: format_ext.to_owned(),
+            chapter_index: 0,
+            page_index: 0,
+            bookmarks: Vec::new(),
+            notes: Vec::new(),
+            author,
+            first_page_excerpt,
+            total_pages,
+        }
+    }
+
+    /// Returns reading progress `1..=100` when the reader has advanced past the start of the book.
+    pub fn progress_percent(&self) -> Option<u8> {
+        if self.total_pages <= 1 || (self.page_index == 0 && self.chapter_index == 0) {
+            return None;
+        }
+        let pct = ((self.page_index + 1) * 100) / self.total_pages;
+        Some(pct.clamp(1, 100) as u8)
+    }
+
+    /// Derives a clean, human-readable collection name from the book's parent directory.
+    pub fn collection_name(&self) -> String {
+        let parent = Path::new(&self.path)
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let lower = parent.to_ascii_lowercase();
+        if parent.is_empty()
+            || matches!(
+                lower.as_str(),
+                "downloads" | "descargas" | "documents" | "documentos" | "home" | "tmp"
+            )
+        {
+            return "General".to_owned();
+        }
+        let clean = parent.replace(['_', '-'], " ");
+        let joined = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        if joined.is_empty() {
+            "General".to_owned()
+        } else {
+            joined
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +170,7 @@ impl LibraryState {
             return Self::default();
         };
         let mut state: Self = serde_json::from_str(&raw).unwrap_or_default();
-        state.recent.truncate(MAX_RECENT_BOOKS);
+        state.recent.truncate(MAX_LIBRARY_BOOKS);
         state
     }
 
@@ -125,26 +206,12 @@ impl LibraryState {
             existing.format_ext = format_ext.to_owned();
             existing
         } else {
-            RecentBook {
-                path: key,
-                title: if title.trim().is_empty() {
-                    "Sin título".to_owned()
-                } else {
-                    title.trim().to_owned()
-                },
-                format_ext: format_ext.to_owned(),
-                chapter_index: 0,
-                page_index: 0,
-                bookmarks: Vec::new(),
-                author: None,
-                first_page_excerpt: String::new(),
-                total_pages: 0,
-            }
+            RecentBook::new_entry(key, title, format_ext, None, String::new(), 0)
         };
 
         let pos = (entry.chapter_index, entry.page_index);
         self.recent.insert(0, entry);
-        self.recent.truncate(MAX_RECENT_BOOKS);
+        self.recent.truncate(MAX_LIBRARY_BOOKS);
         pos
     }
 
@@ -177,42 +244,64 @@ impl LibraryState {
         }
         self.recent.insert(
             0,
-            RecentBook {
-                path: key,
-                title: if title.trim().is_empty() {
-                    "Sin título".to_owned()
-                } else {
-                    title.trim().to_owned()
-                },
-                format_ext: format_ext.to_owned(),
-                chapter_index: 0,
-                page_index: 0,
-                bookmarks: Vec::new(),
+            RecentBook::new_entry(
+                key,
+                title,
+                format_ext,
                 author,
                 first_page_excerpt,
                 total_pages,
-            },
+            ),
         );
-        self.recent.truncate(MAX_RECENT_BOOKS);
+        self.recent.truncate(MAX_LIBRARY_BOOKS);
+    }
+
+    /// Bulk-imports discovered book paths without overwriting existing books or progress.
+    pub fn import_shelf_paths(&mut self, paths: &[PathBuf]) -> usize {
+        let mut added = 0usize;
+        for path in paths {
+            let Some(fmt) = BookFormat::from_path(path) else {
+                continue;
+            };
+            let key = path_key(path);
+            if self.recent.iter().any(|b| b.path == key) {
+                continue;
+            }
+            if self.recent.len() >= MAX_LIBRARY_BOOKS {
+                break;
+            }
+            let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            self.recent.push(RecentBook::new_entry(
+                key,
+                title,
+                fmt.extension(),
+                None,
+                String::new(),
+                0,
+            ));
+            added += 1;
+        }
+        added
     }
 
     /// Removes a book from the shelf by path, returning true when an entry was removed.
     pub fn remove_book(&mut self, path: &Path) -> bool {
         let key = path_key(path);
-        if let Some(idx) = self.recent.iter().position(|b| b.path == key) {
-            self.recent.remove(idx);
-            true
-        } else {
-            false
-        }
+        let prev = self.recent.len();
+        self.recent.retain(|b| b.path != key);
+        self.recent.len() != prev
     }
 
     pub fn update_position(&mut self, path: &Path, chapter_index: usize, page_index: usize) {
-        let key = path_key(path);
-        if let Some(book) = self.recent.iter_mut().find(|b| b.path == key) {
+        if let Some(book) = self.find_mut(path) {
             book.chapter_index = chapter_index;
             book.page_index = page_index;
         }
+    }
+
+    fn find_mut(&mut self, path: &Path) -> Option<&mut RecentBook> {
+        let key = path_key(path);
+        self.recent.iter_mut().find(|b| b.path == key)
     }
 
     pub fn toggle_bookmark(
@@ -222,8 +311,7 @@ impl LibraryState {
         chapter_index: usize,
         page_index: usize,
     ) -> bool {
-        let key = path_key(path);
-        let Some(book) = self.recent.iter_mut().find(|b| b.path == key) else {
+        let Some(book) = self.find_mut(path) else {
             return false;
         };
         if let Some(pos) = book
@@ -248,13 +336,11 @@ impl LibraryState {
         self.recent
             .iter()
             .find(|b| b.path == key)
-            .map(|b| b.bookmarks.as_slice())
-            .unwrap_or(&[])
+            .map_or(&[], |b| b.bookmarks.as_slice())
     }
 
     pub fn remove_bookmark(&mut self, path: &Path, idx: usize) {
-        let key = path_key(path);
-        if let Some(book) = self.recent.iter_mut().find(|b| b.path == key) {
+        if let Some(book) = self.find_mut(path) {
             if idx < book.bookmarks.len() {
                 book.bookmarks.remove(idx);
             }
@@ -265,5 +351,96 @@ impl LibraryState {
         self.bookmarks_for(path)
             .iter()
             .any(|b| b.chapter_index == chapter_index && b.page_index == page_index)
+    }
+
+    pub fn notes_for(&self, path: &Path) -> &[StudyNote] {
+        let key = path_key(path);
+        self.recent
+            .iter()
+            .find(|b| b.path == key)
+            .map_or(&[], |b| b.notes.as_slice())
+    }
+
+    pub fn note_for_block(
+        &self,
+        path: &Path,
+        chapter_index: usize,
+        block_index: usize,
+    ) -> Option<&StudyNote> {
+        self.notes_for(path)
+            .iter()
+            .find(|n| n.chapter_index == chapter_index && n.block_index == Some(block_index))
+    }
+
+    /// Adds a study note to `path`, assigning a unique monotonic id, or returns 0 if book is unknown.
+    pub fn add_note(&mut self, path: &Path, mut note: StudyNote) -> u64 {
+        let Some(book) = self.find_mut(path) else {
+            return 0;
+        };
+        note.id = book.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        let id = note.id;
+        book.notes.push(note);
+        id
+    }
+
+    pub fn update_note(
+        &mut self,
+        path: &Path,
+        note_id: u64,
+        text: String,
+        color: NoteColor,
+    ) -> bool {
+        let Some(book) = self.find_mut(path) else {
+            return false;
+        };
+        if let Some(existing) = book.notes.iter_mut().find(|n| n.id == note_id) {
+            existing.note = text;
+            existing.color = color;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove_note(&mut self, path: &Path, note_id: u64) -> bool {
+        let Some(book) = self.find_mut(path) else {
+            return false;
+        };
+        let prev = book.notes.len();
+        book.notes.retain(|n| n.id != note_id);
+        book.notes.len() != prev
+    }
+
+    pub fn collections_summary(&self) -> Vec<(String, usize)> {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for book in &self.recent {
+            *counts.entry(book.collection_name()).or_insert(0) += 1;
+        }
+        let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+
+    pub fn stats(&self) -> LibraryStats {
+        let mut fmt_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut stats = LibraryStats {
+            total_books: self.recent.len(),
+            ..Default::default()
+        };
+        for book in &self.recent {
+            if book.progress_percent().is_some() || book.page_index > 0 || book.chapter_index > 0 {
+                stats.in_progress += 1;
+            }
+            stats.total_bookmarks += book.bookmarks.len();
+            stats.total_notes += book.notes.len();
+            stats.total_pages += book.total_pages;
+            *fmt_counts
+                .entry(book.format_ext.to_uppercase())
+                .or_insert(0) += 1;
+        }
+        let mut formats: Vec<(String, usize)> = fmt_counts.into_iter().collect();
+        formats.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        stats.formats = formats;
+        stats
     }
 }

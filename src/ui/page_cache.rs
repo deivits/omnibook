@@ -1,12 +1,22 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 
+use crate::covers::load_cached_cover_png;
 use crate::formats::render_visual_page;
 use crate::model::{PageImage, VisualPageSource};
+use crate::workers::{PageRenderWorker, RenderPriority};
 
 pub const MAX_CACHED_PAGES: usize = 3;
 pub const MAX_CACHED_SPREAD_PAGES: usize = 6;
 pub const MAX_CACHED_INLINE_IMAGES: usize = 8;
 pub const MAX_CACHED_COVERS: usize = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageLoadStatus {
+    Ready(egui::TextureId, [u32; 2]),
+    Loading,
+    Error(String),
+}
 
 #[derive(Debug)]
 pub struct BoundedCache<K, V> {
@@ -51,6 +61,11 @@ impl<K: Eq, V> BoundedCache<K, V> {
         self.entries.push_back((key, value));
     }
 
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        self.entries.remove(pos).map(|(_, v)| v)
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
     }
@@ -61,13 +76,133 @@ pub struct CachedTexture {
     pub size: [u32; 2],
 }
 
+struct VisualPageBank {
+    prefix: &'static str,
+    textures: BoundedCache<(usize, u16), CachedTexture>,
+    failed: HashMap<(usize, u16), String>,
+    pending: HashSet<(usize, u16)>,
+}
+
+impl VisualPageBank {
+    fn new(prefix: &'static str, capacity: usize) -> Self {
+        Self {
+            prefix,
+            textures: BoundedCache::new(capacity),
+            failed: HashMap::new(),
+            pending: HashSet::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.textures.clear();
+        self.failed.clear();
+        self.pending.clear();
+    }
+
+    fn request(
+        &mut self,
+        worker: &PageRenderWorker,
+        generation: u64,
+        key: (usize, u16),
+        source: &VisualPageSource,
+    ) -> PageLoadStatus {
+        if let Some(cached) = self.textures.get(&key) {
+            return PageLoadStatus::Ready(cached.texture.id(), cached.size);
+        }
+        if let Some(err) = self.failed.get(&key) {
+            return PageLoadStatus::Error(err.clone());
+        }
+        if worker.request(
+            generation,
+            key.0,
+            key.1,
+            source.clone(),
+            RenderPriority::Visible,
+        ) {
+            self.pending.insert(key);
+        }
+        PageLoadStatus::Loading
+    }
+
+    fn prefetch(
+        &mut self,
+        worker: &PageRenderWorker,
+        generation: u64,
+        key: (usize, u16),
+        source: &VisualPageSource,
+    ) {
+        if self.textures.contains(&key)
+            || self.failed.contains_key(&key)
+            || self.pending.contains(&key)
+        {
+            return;
+        }
+        if worker.request(
+            generation,
+            key.0,
+            key.1,
+            source.clone(),
+            RenderPriority::Prefetch,
+        ) {
+            self.pending.insert(key);
+        }
+    }
+
+    fn apply_rendered(
+        &mut self,
+        ctx: &egui::Context,
+        key: (usize, u16),
+        result: &Result<PageImage, String>,
+    ) {
+        match result {
+            Ok(img) => {
+                let name = format!("{}_{}_{}", self.prefix, key.0, key.1);
+                match upload_page_image(ctx, &name, img) {
+                    Some(tex) => self.textures.insert(key, tex),
+                    None => {
+                        self.failed.insert(
+                            key,
+                            "dimensiones de imagen inválidas al renderizar página".to_owned(),
+                        );
+                    }
+                }
+            }
+            Err(msg) => {
+                self.failed.insert(key, msg.clone());
+            }
+        }
+    }
+
+    fn get_or_load_sync(
+        &mut self,
+        ctx: &egui::Context,
+        key: (usize, u16),
+        source: &VisualPageSource,
+    ) -> Result<&CachedTexture, String> {
+        if let Some(err) = self.failed.get(&key) {
+            return Err(err.clone());
+        }
+        if !self.textures.contains(&key) {
+            let outcome = render_visual_page(source, key.1).map_err(|e| e.to_string());
+            self.apply_rendered(ctx, key, &outcome);
+            if let Some(err) = self.failed.get(&key) {
+                return Err(err.clone());
+            }
+        }
+        self.textures
+            .get(&key)
+            .ok_or_else(|| "error interno en caché de páginas".to_owned())
+    }
+}
+
 pub struct PageTextureCache {
-    pages: BoundedCache<usize, CachedTexture>,
-    spread_pages: BoundedCache<usize, CachedTexture>,
+    pages: VisualPageBank,
+    spread_pages: VisualPageBank,
     inline_images: BoundedCache<(usize, usize), CachedTexture>,
     covers: BoundedCache<String, CachedTexture>,
-    failed_pages: HashMap<usize, String>,
-    failed_spread_pages: HashMap<usize, String>,
+    missing_disk_covers: HashSet<String>,
+    render_worker: PageRenderWorker,
+    render_generation: u64,
 }
 
 impl Default for PageTextureCache {
@@ -78,35 +213,119 @@ impl Default for PageTextureCache {
 
 impl PageTextureCache {
     pub fn new() -> Self {
+        let render_worker = PageRenderWorker::new();
+        let render_generation = render_worker.generation();
         Self {
-            pages: BoundedCache::new(MAX_CACHED_PAGES),
-            spread_pages: BoundedCache::new(MAX_CACHED_SPREAD_PAGES),
+            pages: VisualPageBank::new("page", MAX_CACHED_PAGES),
+            spread_pages: VisualPageBank::new("spread", MAX_CACHED_SPREAD_PAGES),
             inline_images: BoundedCache::new(MAX_CACHED_INLINE_IMAGES),
             covers: BoundedCache::new(MAX_CACHED_COVERS),
-            failed_pages: HashMap::new(),
-            failed_spread_pages: HashMap::new(),
+            missing_disk_covers: HashSet::new(),
+            render_worker,
+            render_generation,
         }
+    }
+
+    pub fn attach_repaint_ctx(&self, ctx: egui::Context) {
+        self.render_worker.attach_repaint_ctx(ctx);
     }
 
     pub fn clear(&mut self) {
         self.clear_book_textures();
         self.covers.clear();
+        self.missing_disk_covers.clear();
     }
 
-    /// Clears all textures for the currently open book while keeping shelf covers cached.
+    /// Clears all textures and cancels in-flight renders for the currently open book.
     pub fn clear_book_textures(&mut self) {
-        self.pages.clear();
-        self.spread_pages.clear();
+        self.clear_pages();
         self.inline_images.clear();
-        self.failed_pages.clear();
-        self.failed_spread_pages.clear();
     }
 
     pub fn clear_pages(&mut self) {
         self.pages.clear();
         self.spread_pages.clear();
-        self.failed_pages.clear();
-        self.failed_spread_pages.clear();
+        self.render_generation = self.render_worker.invalidate();
+    }
+
+    /// Non-blocking request for a single visual page at `dpi` (queues background render on miss).
+    pub fn request_page(
+        &mut self,
+        page_idx: usize,
+        source: &VisualPageSource,
+        dpi: u16,
+    ) -> PageLoadStatus {
+        self.pages.request(
+            &self.render_worker,
+            self.render_generation,
+            (page_idx, dpi),
+            source,
+        )
+    }
+
+    /// Schedules a low-priority prefetch for a single visual page if not already cached.
+    pub fn prefetch_page(&mut self, page_idx: usize, source: &VisualPageSource, dpi: u16) {
+        self.pages.prefetch(
+            &self.render_worker,
+            self.render_generation,
+            (page_idx, dpi),
+            source,
+        );
+    }
+
+    /// Non-blocking request for a virtual-book spread page at `dpi`.
+    pub fn request_spread_page(
+        &mut self,
+        page_idx: usize,
+        source: &VisualPageSource,
+        dpi: u16,
+    ) -> PageLoadStatus {
+        self.spread_pages.request(
+            &self.render_worker,
+            self.render_generation,
+            (page_idx, dpi),
+            source,
+        )
+    }
+
+    /// Schedules a low-priority prefetch for a virtual-book spread page if not cached.
+    pub fn prefetch_spread_page(&mut self, page_idx: usize, source: &VisualPageSource, dpi: u16) {
+        self.spread_pages.prefetch(
+            &self.render_worker,
+            self.render_generation,
+            (page_idx, dpi),
+            source,
+        );
+    }
+
+    /// Drains finished background page renders and uploads textures to GPU.
+    pub fn poll_rendered(&mut self, ctx: &egui::Context) -> bool {
+        let mut updated = false;
+        while let Some(rendered) = self.render_worker.try_recv() {
+            if rendered.generation != self.render_generation {
+                continue;
+            }
+            let key = (rendered.page_idx, rendered.dpi);
+            let want_single = self.pages.pending.remove(&key);
+            let want_spread = self.spread_pages.pending.remove(&key);
+            if !want_single && !want_spread {
+                continue;
+            }
+            if want_single {
+                self.pages.apply_rendered(ctx, key, &rendered.result);
+            }
+            if want_spread {
+                self.spread_pages.apply_rendered(ctx, key, &rendered.result);
+            }
+            updated = true;
+        }
+        updated
+    }
+
+    pub fn has_pending_renders(&self) -> bool {
+        !self.pages.pending.is_empty()
+            || !self.spread_pages.pending.is_empty()
+            || self.render_worker.has_pending()
     }
 
     pub fn get_or_load_page(
@@ -116,23 +335,11 @@ impl PageTextureCache {
         source: &VisualPageSource,
         dpi: u16,
     ) -> Result<(&egui::TextureHandle, [u32; 2]), String> {
-        ensure_cached_visual_page(
-            ctx,
-            &mut self.pages,
-            &mut self.failed_pages,
-            page_idx,
-            source,
-            dpi,
-            "page",
-        )?;
-        let cached = self
-            .pages
-            .get(&page_idx)
-            .ok_or_else(|| "error interno en caché de páginas".to_owned())?;
+        let cached = self.pages.get_or_load_sync(ctx, (page_idx, dpi), source)?;
         Ok((&cached.texture, cached.size))
     }
 
-    /// Loads or retrieves a spread page texture as a `Copy` `TextureId` for multi-page rendering.
+    /// Loads or retrieves a spread page texture synchronously (used by tests and fallback paths).
     pub fn get_or_load_spread_page(
         &mut self,
         ctx: &egui::Context,
@@ -140,19 +347,9 @@ impl PageTextureCache {
         source: &VisualPageSource,
         dpi: u16,
     ) -> Result<(egui::TextureId, [u32; 2]), String> {
-        ensure_cached_visual_page(
-            ctx,
-            &mut self.spread_pages,
-            &mut self.failed_spread_pages,
-            page_idx,
-            source,
-            dpi,
-            "spread",
-        )?;
         let cached = self
             .spread_pages
-            .get(&page_idx)
-            .ok_or_else(|| "error interno en caché de páginas".to_owned())?;
+            .get_or_load_sync(ctx, (page_idx, dpi), source)?;
         Ok((cached.texture.id(), cached.size))
     }
 
@@ -162,6 +359,7 @@ impl PageTextureCache {
         key: &str,
         img: &PageImage,
     ) -> Option<egui::TextureId> {
+        self.missing_disk_covers.remove(key);
         let tex = upload_page_image(ctx, &format!("cover_{key}"), img)?;
         let id = tex.texture.id();
         self.covers.insert(key.to_owned(), tex);
@@ -172,6 +370,34 @@ impl PageTextureCache {
         self.covers
             .get(&key.to_owned())
             .map(|cached| (cached.texture.id(), cached.size))
+    }
+
+    /// Lazily reloads a disk-cached cover thumbnail for a visible shelf card without per-frame I/O.
+    pub fn get_or_reload_cover(
+        &mut self,
+        ctx: &egui::Context,
+        cache_dir: &Path,
+        key: &str,
+    ) -> Option<(egui::TextureId, [u32; 2])> {
+        if let Some(hit) = self.get_cover(key) {
+            return Some(hit);
+        }
+        if self.missing_disk_covers.contains(key) {
+            return None;
+        }
+        if let Some(img) = load_cached_cover_png(cache_dir, Path::new(key)) {
+            let size = [img.width, img.height];
+            let id = self.insert_cover(ctx, key, &img)?;
+            Some((id, size))
+        } else {
+            self.missing_disk_covers.insert(key.to_owned());
+            None
+        }
+    }
+
+    pub fn remove_cover(&mut self, key: &str) {
+        self.covers.remove(&key.to_owned());
+        self.missing_disk_covers.remove(key);
     }
 
     pub fn get_or_load_inline(
@@ -189,38 +415,6 @@ impl PageTextureCache {
             .get(&key)
             .map(|cached| (&cached.texture, cached.size))
     }
-}
-
-fn ensure_cached_visual_page(
-    ctx: &egui::Context,
-    cache: &mut BoundedCache<usize, CachedTexture>,
-    failed: &mut HashMap<usize, String>,
-    page_idx: usize,
-    source: &VisualPageSource,
-    dpi: u16,
-    prefix: &str,
-) -> Result<(), String> {
-    if let Some(err) = failed.get(&page_idx) {
-        return Err(err.clone());
-    }
-    if !cache.contains(&page_idx) {
-        match render_visual_page(source, dpi) {
-            Ok(img) => match upload_page_image(ctx, &format!("{prefix}_{page_idx}_{dpi}"), &img) {
-                Some(tex) => cache.insert(page_idx, tex),
-                None => {
-                    let msg = "dimensiones de imagen inválidas al renderizar página".to_owned();
-                    failed.insert(page_idx, msg.clone());
-                    return Err(msg);
-                }
-            },
-            Err(err) => {
-                let msg = err.to_string();
-                failed.insert(page_idx, msg.clone());
-                return Err(msg);
-            }
-        }
-    }
-    Ok(())
 }
 
 fn upload_page_image(ctx: &egui::Context, name: &str, img: &PageImage) -> Option<CachedTexture> {

@@ -1,5 +1,7 @@
 #[allow(dead_code)]
 mod fixtures;
+#[path = "shelf_and_virtual_book/portada.rs"]
+mod portada;
 
 use omnibook::covers::{
     cover_cache_path, extract_book_cover, load_cached_cover_png, CoverWorker, COVER_MAX_H,
@@ -197,6 +199,7 @@ fn paginator_splits_chapters_and_maps_recto_verso_spreads() {
         chapters: vec![
             Chapter {
                 title: "Capítulo Uno".to_owned(),
+                page_index: None,
                 blocks: vec![
                     Block::Paragraph(
                         "uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve veinte"
@@ -210,6 +213,7 @@ fn paginator_splits_chapters_and_maps_recto_verso_spreads() {
             },
             Chapter {
                 title: "Capítulo Dos".to_owned(),
+                page_index: None,
                 blocks: vec![Block::Paragraph(
                     "alfa beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau"
                         .to_owned(),
@@ -217,6 +221,7 @@ fn paginator_splits_chapters_and_maps_recto_verso_spreads() {
             },
         ],
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     };

@@ -49,3 +49,35 @@ Característica: Lectura universal de los 20 formatos de libros y documentos en 
     Cuando inicio un paso de página por clic o arrastre más allá del umbral
     Entonces la transición avanza hasta completarse y vuelve al estado inactivo
     Y si suelto el arrastre antes del umbral la hoja regresa y se cancela el giro
+
+  Escenario: Apertura rápida sin bloqueo y carga perezosa de páginas visuales
+    Dado un archivo PDF o un cómic CBZ/CBR con múltiples páginas
+    Cuando lo abro desde la interfaz interactiva
+    Entonces el libro responde sin decodificar todas las páginas en memoria RAM
+    Y las páginas visibles y vecinas se renderizan en segundo plano con prioridad para la vista actual
+    Y si cambio de libro o de nivel de zoom las tareas obsoletas se cancelan automáticamente
+
+  Escenario: Índice jerárquico de PDF y búsqueda insensible a acentos conectada a páginas visuales
+    Dado un documento PDF con marcadores de índice y texto con acentos distribuido en varias páginas
+    Cuando abro el PDF y busco un término sin tilde
+    Entonces OmniBook extrae el índice jerárquico con sus niveles y páginas destino
+    Y la búsqueda encuentra coincidencias ignorando tildes y mayúsculas indicando la página exacta y un fragmento centrado
+
+  Escenario: Notas de estudio, resaltados y exportación a Markdown para Obsidian
+    Dado un libro abierto en OmniBook
+    Cuando guardo una nota con color y cita en una página o párrafo y exporto el cuaderno de estudio
+    Entonces la nota persiste con compatibilidad retroactiva en la biblioteca
+    Y la exportación genera un archivo Markdown con frontmatter YAML, citas, etiquetas y marcadores ordenados por ubicación
+
+  Escenario: Importación recursiva de carpetas de libros a la biblioteca sin perder libros previos
+    Dado una carpeta con subcarpetas que contiene libros en distintos formatos compatibles junto a archivos no soportados y directorios ocultos
+    Cuando importo esa carpeta en OmniBook desde el botón de carpeta o arrastrándola a la ventana
+    Entonces OmniBook reconoce recursivamente cada libro compatible sin incluir archivos ajenos ni carpetas ocultas
+    Y los agrega a la biblioteca conservando más de 25 libros y el progreso de los ya existentes
+
+  Escenario: Estantería 3D minimalista con rotación al pasar el cursor, tapas geométricas y colecciones automáticas
+    Dado una biblioteca con libros en distintas carpetas con y sin portada visual y distinto porcentaje de lectura
+    Cuando navego la estantería 3D y paso el cursor por encima de un libro
+    Entonces el libro rota suavemente de perfil a vista frontal elevándose sobre la repisa
+    Y los libros sin portada muestran una tapa minimalista con título, autor y motivo geométrico determinista
+    Y las colecciones, marcadores globales, notas y estadísticas reflejan fielmente el estado de la biblioteca

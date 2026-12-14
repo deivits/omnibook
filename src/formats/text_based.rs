@@ -20,6 +20,7 @@ pub fn load_txt(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         },
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })
@@ -47,6 +48,7 @@ pub fn load_html(path: &Path, data: &[u8], format: BookFormat) -> Result<Book, B
         },
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })
@@ -80,6 +82,7 @@ pub fn load_rtf(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         },
         chapters,
         visual_pages: Vec::new(),
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings: Vec::new(),
     })

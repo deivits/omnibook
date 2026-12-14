@@ -4,11 +4,12 @@ use egui::epaint::Vertex;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use crate::model::Book;
-use crate::ui::page_cache::PageTextureCache;
+use crate::ui::book_cover_art::shade_color;
+use crate::ui::page_cache::{PageLoadStatus, PageTextureCache};
 use crate::ui::page_flip::{compute_leaf_columns, FlipDirection, LeafColumn};
 use crate::ui::paginator::VirtualTextPage;
 use crate::ui::virtual_book::VirtualBookState;
-use crate::ui::virtual_book_pages::BookColors;
+use crate::ui::virtual_book_pages::{paint_reader_cover, BookColors};
 
 pub(crate) fn paint_book_boards_and_edges(
     p: &Painter,
@@ -16,6 +17,7 @@ pub(crate) fn paint_book_boards_and_edges(
     bc: &BookColors,
     spread_idx: usize,
     total_spreads: usize,
+    show_left_stack: bool,
 ) {
     let shadow_rect = book_rect
         .expand2(Vec2::new(16.0, 14.0))
@@ -39,20 +41,28 @@ pub(crate) fn paint_book_boards_and_edges(
     let left_thick = 3.0 + 10.0 * frac;
     let right_thick = 3.0 + 10.0 * (1.0 - frac);
 
-    let left_stack = Rect::from_min_max(
-        Pos2::new(book_rect.left() - left_thick, book_rect.top() + 2.0),
-        Pos2::new(book_rect.left(), book_rect.bottom() - 2.0),
-    );
-    p.rect_filled(left_stack, 1.0, bc.paper_edge);
-    for i in 1..=((left_thick / 2.6) as i32) {
-        let x = book_rect.left() - i as f32 * 2.5;
-        p.line_segment(
-            [
-                Pos2::new(x, left_stack.top()),
-                Pos2::new(x, left_stack.bottom()),
-            ],
-            Stroke::new(0.6_f32, bc.board_edge),
+    if show_left_stack {
+        let left_stack = Rect::from_min_max(
+            Pos2::new(book_rect.left() - left_thick, book_rect.top() + 2.0),
+            Pos2::new(book_rect.left(), book_rect.bottom() - 2.0),
         );
+        p.rect_filled(left_stack, 1.0, bc.paper_edge);
+        for i in 1..=((left_thick / 2.6) as i32) {
+            let x = book_rect.left() - i as f32 * 2.5;
+            p.line_segment(
+                [
+                    Pos2::new(x, left_stack.top()),
+                    Pos2::new(x, left_stack.bottom()),
+                ],
+                Stroke::new(0.6_f32, bc.board_edge),
+            );
+        }
+    } else {
+        let spine_bar = Rect::from_min_max(
+            Pos2::new(board_rect.left(), board_rect.top()),
+            Pos2::new(book_rect.left(), board_rect.bottom()),
+        );
+        p.rect_filled(spine_bar, 4.0, bc.board_edge);
     }
 
     let right_stack = Rect::from_min_max(
@@ -78,6 +88,7 @@ pub(crate) fn handle_book_pointer(
     ctx: &egui::Context,
     resp: &egui::Response,
     book_rect: Rect,
+    desk_center_x: f32,
     spine_x: f32,
     page_w: f32,
     edge_col: Color32,
@@ -115,8 +126,15 @@ pub(crate) fn handle_book_pointer(
             if let Some(pos) = resp.interact_pointer_pos() {
                 let rel_y = ((pos.y - book_rect.top()) / book_rect.height()).clamp(0.0, 1.0);
                 let prog = match dir {
-                    FlipDirection::Forward => (book_rect.right() - pos.x) / book_rect.width(),
-                    FlipDirection::Backward => (pos.x - book_rect.left()) / book_rect.width(),
+                    FlipDirection::Forward if !can_prev => {
+                        (desk_center_x + page_w * 0.5 - pos.x) / page_w.max(1.0)
+                    }
+                    FlipDirection::Forward => {
+                        (desk_center_x + page_w - pos.x) / (page_w * 2.0).max(1.0)
+                    }
+                    FlipDirection::Backward => {
+                        (pos.x - (desk_center_x - page_w)) / (page_w * 2.0).max(1.0)
+                    }
                 };
                 state.flip.update_drag(prog, rel_y);
             }
@@ -187,10 +205,22 @@ pub(crate) fn paint_gutter_shadow(p: &Painter, spine_x: f32, top: f32, height: f
     );
 }
 
+pub(crate) fn paint_cover_hinge_shadow(p: &Painter, spine_x: f32, top: f32, height: f32) {
+    for (w, a) in [(14.0, 16), (7.0, 28), (3.0, 48)] {
+        p.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(spine_x, top),
+                Pos2::new(spine_x + w, top + height),
+            ),
+            0.0,
+            Color32::from_rgba_unmultiplied(0, 0, 0, a),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_turning_leaf(
     p: &Painter,
-    ctx: &egui::Context,
     cache: &mut PageTextureCache,
     bc: &BookColors,
     book: &Book,
@@ -226,6 +256,18 @@ pub(crate) fn paint_turning_leaf(
         );
     }
 
+    if !uses_visual && leaf_page == Some(0) {
+        let Some(edge) = cols.last() else { return };
+        let front = [
+            Pos2::new(spine_x, book_top),
+            Pos2::new(edge.x1, edge.top_y1),
+            Pos2::new(edge.x1, edge.bottom_y1),
+            Pos2::new(spine_x, book_top + page_h),
+        ];
+        paint_reader_cover(p, cache, book, front, Vec2::new(page_w, page_h));
+        return;
+    }
+
     let mut base_mesh = Mesh::default();
     let mut border_top = Vec::with_capacity(cols.len() + 1);
     let mut border_bot = Vec::with_capacity(cols.len() + 1);
@@ -233,8 +275,8 @@ pub(crate) fn paint_turning_leaf(
     for (idx, col) in cols.iter().enumerate() {
         let t_mid = (idx as f32 + 0.5) / cols.len() as f32;
         let highlight = 0.04 * crest * (1.0 - (t_mid - 0.5).abs() * 2.0).max(0.0);
-        let c0 = shade_rgb(bc.paper, (col.shade + highlight).min(1.0));
-        let c1 = shade_rgb(bc.paper, (col.shade + highlight + 0.03).min(1.0));
+        let c0 = shade_color(bc.paper, (col.shade + highlight).min(1.0));
+        let c1 = shade_color(bc.paper, (col.shade + highlight + 0.03).min(1.0));
         let base_v = base_mesh.vertices.len() as u32;
         base_mesh.colored_vertex(Pos2::new(col.x0, col.top_y0), c0);
         base_mesh.colored_vertex(Pos2::new(col.x1, col.top_y1), c1);
@@ -254,8 +296,8 @@ pub(crate) fn paint_turning_leaf(
     if uses_visual {
         if let Some(pg_idx) = leaf_page {
             if let Some(vpage) = book.visual_pages.get(pg_idx) {
-                if let Ok((tex_id, [w, h])) =
-                    cache.get_or_load_spread_page(ctx, pg_idx, &vpage.source, 115)
+                if let PageLoadStatus::Ready(tex_id, [w, h]) =
+                    cache.request_spread_page(pg_idx, &vpage.source, 115)
                 {
                     paint_leaf_texture(p, &cols, page_w, page_h, tex_id, w, h);
                 }
@@ -326,7 +368,7 @@ fn paint_leaf_texture(
         let bot_a = col.bottom_y0 + (col.bottom_y1 - col.bottom_y0) * f0;
         let bot_b = col.bottom_y0 + (col.bottom_y1 - col.bottom_y0) * f1;
 
-        let tint = shade_rgb(Color32::WHITE, col.shade);
+        let tint = shade_color(Color32::WHITE, col.shade);
         let v = mesh.vertices.len() as u32;
         mesh.vertices.push(Vertex {
             pos: Pos2::new(x_a, top_a + (bot_a - top_a) * my0),
@@ -367,14 +409,9 @@ fn paint_leaf_text_preview(
     if foreshorten < 0.08 || cols.is_empty() {
         return;
     }
-    let min_x = cols
-        .iter()
-        .map(|c| c.x0.min(c.x1))
-        .fold(f32::INFINITY, f32::min);
-    let max_x = cols
-        .iter()
-        .map(|c| c.x0.max(c.x1))
-        .fold(f32::NEG_INFINITY, f32::max);
+    let outer_x = cols[cols.len() - 1].x1;
+    let min_x = cols[0].x0.min(outer_x);
+    let max_x = cols[0].x0.max(outer_x);
     let span_w = (max_x - min_x).max(0.0);
     if span_w < 14.0 {
         return;
@@ -405,12 +442,4 @@ pub(crate) fn fit_aspect_rect(bounds: Rect, img_w: u32, img_h: u32) -> Rect {
     let h = img_h.max(1) as f32;
     let scale = (bounds.width() / w).min(bounds.height() / h);
     Rect::from_center_size(bounds.center(), Vec2::new(w * scale, h * scale))
-}
-
-fn shade_rgb(c: Color32, factor: f32) -> Color32 {
-    Color32::from_rgb(
-        (c.r() as f32 * factor).clamp(0.0, 255.0) as u8,
-        (c.g() as f32 * factor).clamp(0.0, 255.0) as u8,
-        (c.b() as f32 * factor).clamp(0.0, 255.0) as u8,
-    )
 }

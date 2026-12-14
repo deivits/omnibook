@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
-use egui::{Color32, RichText, ScrollArea, Ui};
+use egui::{Color32, Key, RichText, ScrollArea, Ui};
 
 use crate::library::LibraryState;
 use crate::model::{Book, BookFormat, ViewMode};
+use crate::ui::study_panel::{render_study_tab, NoteComposerState, StudyAction};
 use crate::ui::theme::ThemePalette;
 use crate::ui::virtual_book::VirtualBookState;
 
@@ -11,7 +12,7 @@ use crate::ui::virtual_book::VirtualBookState;
 pub enum SidebarTab {
     #[default]
     Contents,
-    Bookmarks,
+    Study,
     Library,
 }
 
@@ -19,11 +20,7 @@ pub enum SidebarTab {
 pub enum SidebarAction {
     SelectChapter(usize),
     SelectPage(usize),
-    JumpBookmark {
-        chapter_index: usize,
-        page_index: usize,
-    },
-    RemoveBookmark(usize),
+    Study(StudyAction),
     OpenRecent(PathBuf),
 }
 
@@ -31,10 +28,13 @@ pub struct SidebarContext<'a> {
     pub pal: ThemePalette,
     pub tab: &'a mut SidebarTab,
     pub book: Option<&'a Book>,
+    pub word_count: usize,
     pub view_mode: ViewMode,
     pub chapter_index: usize,
     pub page_index: usize,
+    pub goto_page_input: &'a mut String,
     pub library: &'a LibraryState,
+    pub note_composer: &'a mut NoteComposerState,
 }
 
 pub fn render_sidebar(ctx: &egui::Context, sc: SidebarContext<'_>) -> Option<SidebarAction> {
@@ -42,9 +42,9 @@ pub fn render_sidebar(ctx: &egui::Context, sc: SidebarContext<'_>) -> Option<Sid
     let pal = sc.pal;
     egui::SidePanel::left("omnibook_sidebar")
         .resizable(true)
-        .default_width(275.0)
-        .min_width(210.0)
-        .max_width(420.0)
+        .default_width(285.0)
+        .min_width(220.0)
+        .max_width(440.0)
         .frame(
             egui::Frame::side_top_panel(&ctx.style())
                 .fill(pal.panel_bg)
@@ -53,7 +53,7 @@ pub fn render_sidebar(ctx: &egui::Context, sc: SidebarContext<'_>) -> Option<Sid
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(sc.tab, SidebarTab::Contents, "Contenido");
-                ui.selectable_value(sc.tab, SidebarTab::Bookmarks, "Marcadores");
+                ui.selectable_value(sc.tab, SidebarTab::Study, "Estudio");
                 ui.selectable_value(sc.tab, SidebarTab::Library, "Biblioteca");
             });
             ui.separator();
@@ -66,13 +66,24 @@ pub fn render_sidebar(ctx: &egui::Context, sc: SidebarContext<'_>) -> Option<Sid
                             ui,
                             pal,
                             sc.book,
+                            sc.word_count,
                             sc.view_mode,
                             sc.chapter_index,
                             sc.page_index,
+                            sc.goto_page_input,
                         );
                     }
-                    SidebarTab::Bookmarks => {
-                        action = render_bookmarks_tab(ui, pal, sc.book, sc.library);
+                    SidebarTab::Study => {
+                        action = render_study_tab(
+                            ui,
+                            pal,
+                            sc.book,
+                            sc.chapter_index,
+                            sc.page_index,
+                            sc.library,
+                            sc.note_composer,
+                        )
+                        .map(SidebarAction::Study);
                     }
                     SidebarTab::Library => {
                         action = render_library_tab(ui, pal, sc.library);
@@ -82,13 +93,16 @@ pub fn render_sidebar(ctx: &egui::Context, sc: SidebarContext<'_>) -> Option<Sid
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_contents_tab(
     ui: &mut Ui,
     pal: ThemePalette,
     book: Option<&Book>,
+    word_count: usize,
     view_mode: ViewMode,
     chapter_index: usize,
     page_index: usize,
+    goto_page_input: &mut String,
 ) -> Option<SidebarAction> {
     let Some(book) = book else {
         ui.add_space(12.0);
@@ -117,8 +131,7 @@ fn render_contents_tab(
             });
             ui.add_space(4.0);
             let stats = format!(
-                "{} palabras · {} cap. · {} pág.",
-                book.total_words(),
+                "{word_count} palabras · {} cap. · {} pág.",
                 book.chapters.len(),
                 book.visual_pages.len()
             );
@@ -156,83 +169,82 @@ fn render_contents_tab(
                 action = Some(SidebarAction::SelectChapter(idx));
             }
         }
-    } else {
+        return action;
+    }
+
+    let total = book.visual_pages.len();
+    if total > 1 {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Ir a pág.").size(12.0).color(pal.muted));
+            let edit = ui.add(
+                egui::TextEdit::singleline(goto_page_input)
+                    .desired_width(56.0)
+                    .hint_text(format!("{}", page_index + 1)),
+            );
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if ui.small_button("Ir").clicked() || enter {
+                if let Ok(num) = goto_page_input.trim().parse::<usize>() {
+                    if num >= 1 && num <= total {
+                        action = Some(SidebarAction::SelectPage(num - 1));
+                        goto_page_input.clear();
+                    }
+                }
+            }
+        });
+        ui.add_space(6.0);
+    }
+
+    if !book.toc.is_empty() {
         ui.label(
-            RichText::new("Páginas visuales")
+            RichText::new(format!("Índice ({})", book.toc.len()))
                 .strong()
                 .color(pal.muted)
                 .size(12.0),
         );
         ui.add_space(4.0);
-        if book.visual_pages.is_empty() {
-            ui.label(RichText::new("Sin páginas visuales.").color(pal.muted));
+        let active_toc = book
+            .toc
+            .iter()
+            .rposition(|entry| entry.page_index <= page_index);
+        for (idx, entry) in book.toc.iter().enumerate() {
+            let selected = active_toc == Some(idx);
+            ui.horizontal(|ui| {
+                if entry.level > 0 {
+                    ui.add_space((entry.level.min(4) as f32) * 12.0);
+                }
+                let text = format!("{}  · p.{}", entry.title, entry.page_index + 1);
+                let rich = if entry.level == 0 {
+                    RichText::new(text).strong().size(12.5)
+                } else {
+                    RichText::new(text).size(12.0)
+                };
+                if ui.selectable_label(selected, rich).clicked() {
+                    action = Some(SidebarAction::SelectPage(entry.page_index));
+                }
+            });
         }
-        for (idx, page) in book.visual_pages.iter().enumerate() {
-            let selected = idx == page_index;
-            let label = if page.label.trim().is_empty() {
-                format!("Página {}", idx + 1)
-            } else {
-                page.label.clone()
-            };
-            if ui.selectable_label(selected, label).clicked() {
-                action = Some(SidebarAction::SelectPage(idx));
-            }
-        }
+        ui.add_space(8.0);
     }
 
-    action
-}
-
-fn render_bookmarks_tab(
-    ui: &mut Ui,
-    pal: ThemePalette,
-    book: Option<&Book>,
-    library: &LibraryState,
-) -> Option<SidebarAction> {
-    let Some(book) = book else {
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new("Abre un libro para gestionar sus marcadores (Ctrl+B).").color(pal.muted),
-        );
-        return None;
-    };
-
-    let bookmarks = library.bookmarks_for(&book.source_path);
-    if bookmarks.is_empty() {
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new(
-                "No hay marcadores en este libro. Pulsa ★ o Ctrl+B para guardar tu posición.",
-            )
-            .color(pal.muted),
-        );
-        return None;
-    }
-
-    let mut action = None;
-    for (idx, bm) in bookmarks.iter().enumerate() {
-        ui.horizontal(|ui| {
-            let text = format!(
-                "{} (Cap. {}, Pág. {})",
-                bm.label,
-                bm.chapter_index + 1,
-                bm.page_index + 1
-            );
-            if ui.button(text).clicked() {
-                action = Some(SidebarAction::JumpBookmark {
-                    chapter_index: bm.chapter_index,
-                    page_index: bm.page_index,
-                });
+    egui::CollapsingHeader::new(format!("Todas las páginas ({total})"))
+        .default_open(book.toc.is_empty())
+        .show(ui, |ui| {
+            if book.visual_pages.is_empty() {
+                ui.label(RichText::new("Sin páginas visuales.").color(pal.muted));
             }
-            if ui
-                .small_button(RichText::new("×").color(pal.error_fg))
-                .on_hover_text("Eliminar marcador")
-                .clicked()
-            {
-                action = Some(SidebarAction::RemoveBookmark(idx));
+            for (idx, page) in book.visual_pages.iter().enumerate() {
+                let selected = idx == page_index;
+                let label = if page.label.trim().is_empty() {
+                    format!("Página {}", idx + 1)
+                } else {
+                    page.label.clone()
+                };
+                if ui.selectable_label(selected, label).clicked() {
+                    action = Some(SidebarAction::SelectPage(idx));
+                }
             }
         });
-    }
+
     action
 }
 

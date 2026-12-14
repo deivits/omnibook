@@ -1,11 +1,17 @@
 mod app_actions;
+pub mod book_cover_art;
 pub mod bookshelf_3d;
 mod bookshelf_card;
+mod file_import;
+pub mod home_sections;
+mod home_settings;
+pub mod home_sidebar;
 pub mod page_cache;
 pub mod page_flip;
 pub mod paginator;
 pub mod reader_view;
 pub mod sidebar;
+pub mod study_panel;
 pub mod theme;
 pub mod toolbar;
 pub mod virtual_book;
@@ -17,16 +23,20 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 use crate::covers::{cover_cache_path, load_cached_cover_png, CoverWorker};
-use crate::formats::open_book;
 use crate::library::{cover_cache_dir, LibraryState, ReaderTheme};
 use crate::model::{Book, ViewMode};
-use crate::ui::bookshelf_3d::{render_bookshelf_home, ShelfAction};
-use crate::ui::page_cache::PageTextureCache;
+use crate::study::NoteColor;
+use crate::ui::bookshelf_3d::{render_bookshelf_home, HomeViewState, ShelfAction};
+use crate::ui::file_import::ImportBatch;
+use crate::ui::home_sidebar::{render_home_sidebar, HomeSection};
+use crate::ui::page_cache::{PageTextureCache, MAX_CACHED_COVERS};
 use crate::ui::reader_view::{render_reader_view, ReaderAction, ReaderViewParams};
 use crate::ui::sidebar::{render_sidebar, SidebarAction, SidebarContext, SidebarTab};
-use crate::ui::theme::{apply_theme, palette};
+use crate::ui::study_panel::NoteComposerState;
+use crate::ui::theme::{apply_theme, install_editorial_fonts, palette};
 pub use crate::ui::toolbar::SearchState;
 use crate::ui::virtual_book::{VirtualBookAction, VirtualBookState};
+use crate::workers::BookLoadWorker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppScreen {
@@ -47,15 +57,23 @@ pub struct OmniBookApp {
     pub page_cache: PageTextureCache,
     pub virtual_book: VirtualBookState,
     pub fit_width: bool,
-    pub path_input: String,
+    focus_mode: bool,
     pub status_error: Option<String>,
+    pub status_info: Option<String>,
     pub status_warnings: Vec<String>,
+    pub(crate) note_composer: NoteComposerState,
+    pub(crate) goto_page_input: String,
+    pub(crate) book_loader: BookLoadWorker,
+    pub(crate) active_book_req_id: Option<u64>,
+    pub(crate) loading_book_name: Option<String>,
+    pub(crate) book_word_count: usize,
     pub(crate) cover_worker: CoverWorker,
     pub(crate) pending_covers: HashSet<PathBuf>,
+    pub(crate) home_section: HomeSection,
+    pub(crate) active_collection: Option<String>,
+    pub(crate) home_notes_filter: Option<NoteColor>,
     pub(crate) shelf_filter: String,
-    pub(crate) show_formats_grid: bool,
-    pub(crate) picker_opens_immediately: bool,
-    pub(crate) pending_file_rx: Option<Receiver<Result<Vec<PathBuf>, String>>>,
+    pub(crate) pending_import_rx: Option<Receiver<Result<ImportBatch, String>>>,
     pub(crate) scroll_to_top: bool,
     pub(crate) scroll_to_block: Option<usize>,
     applied_theme: Option<ReaderTheme>,
@@ -65,18 +83,27 @@ impl OmniBookApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_file: Option<PathBuf>) -> Self {
         let library = LibraryState::load_default();
         let theme = library.theme;
+        install_editorial_fonts(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, theme);
 
         let cover_dir = cover_cache_dir();
         let cover_worker = CoverWorker::new(cover_dir.clone());
+        cover_worker.attach_repaint_ctx(cc.egui_ctx.clone());
+        let book_loader = BookLoadWorker::new();
+        book_loader.attach_repaint_ctx(cc.egui_ctx.clone());
         let mut page_cache = PageTextureCache::new();
+        page_cache.attach_repaint_ctx(cc.egui_ctx.clone());
         let mut pending_covers = HashSet::new();
 
-        for recent in &library.recent {
+        for (idx, recent) in library.recent.iter().enumerate() {
             let path = PathBuf::from(&recent.path);
-            if let Some(img) = load_cached_cover_png(&cover_dir, &path) {
-                page_cache.insert_cover(&cc.egui_ctx, &recent.path, &img);
-            } else if path.exists()
+            if idx < MAX_CACHED_COVERS {
+                if let Some(img) = load_cached_cover_png(&cover_dir, &path) {
+                    page_cache.insert_cover(&cc.egui_ctx, &recent.path, &img);
+                    continue;
+                }
+            }
+            if path.exists()
                 && (!cover_cache_path(&cover_dir, &path).exists()
                     || recent.first_page_excerpt.is_empty()
                     || recent.total_pages == 0)
@@ -103,15 +130,23 @@ impl OmniBookApp {
             page_cache,
             virtual_book: VirtualBookState::new(),
             fit_width: true,
-            path_input: String::new(),
+            focus_mode: false,
             status_error: None,
+            status_info: None,
             status_warnings: Vec::new(),
+            note_composer: NoteComposerState::default(),
+            goto_page_input: String::new(),
+            book_loader,
+            active_book_req_id: None,
+            loading_book_name: None,
+            book_word_count: 0,
             cover_worker,
             pending_covers,
+            home_section: HomeSection::Library,
+            active_collection: None,
+            home_notes_filter: None,
             shelf_filter: String::new(),
-            show_formats_grid: false,
-            picker_opens_immediately: false,
-            pending_file_rx: None,
+            pending_import_rx: None,
             scroll_to_top: false,
             scroll_to_block: None,
             applied_theme: Some(theme),
@@ -122,51 +157,67 @@ impl OmniBookApp {
         app
     }
 
+    /// Schedules opening `path` on the background loader without blocking the UI thread.
     pub fn open_book_path(&mut self, path: &Path) {
-        match open_book(path) {
-            Ok(book) => {
-                self.page_cache.clear_book_textures();
-                self.search.clear();
-                self.status_error = None;
-                self.status_warnings = book.warnings.clone();
+        self.page_cache.clear_book_textures();
+        self.search.clear();
+        self.note_composer.close();
+        self.goto_page_input.clear();
+        self.status_error = None;
+        self.status_info = None;
+        self.status_warnings.clear();
+        self.book = None;
+        self.book_word_count = 0;
+        self.screen = AppScreen::Reader;
+        self.focus_mode = false;
+        let display_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("libro")
+            .to_owned();
+        self.loading_book_name = Some(display_name);
+        self.active_book_req_id = Some(self.book_loader.request_open(path.to_path_buf()));
+    }
 
-                let (saved_ch, saved_pg) = self.library.record_open(
-                    &book.source_path,
-                    book.display_title(),
-                    book.format.extension(),
-                );
-                self.chapter_index = if book.chapters.is_empty() {
-                    0
-                } else {
-                    saved_ch.min(book.chapters.len() - 1)
-                };
-                self.page_index = if VirtualBookState::uses_visual_spreads(&book) {
-                    saved_pg.min(book.visual_pages.len().saturating_sub(1))
-                } else {
-                    saved_pg
-                };
-                self.view_mode = ViewMode::VirtualBook;
-                self.screen = AppScreen::Reader;
-                self.virtual_book.reset_for_book(self.page_index);
-                self.path_input = book.source_path.display().to_string();
+    pub(crate) fn apply_loaded_book(&mut self, book: Book) {
+        self.loading_book_name = None;
+        self.page_cache.clear_book_textures();
+        self.search.clear();
+        self.status_error = None;
+        self.status_warnings = book.warnings.clone();
+        self.book_word_count = book.total_words();
 
-                let key = book.source_path.to_string_lossy().into_owned();
-                if self.page_cache.get_cover(&key).is_none()
-                    && !self.pending_covers.contains(&book.source_path)
-                {
-                    self.pending_covers.insert(book.source_path.clone());
-                    self.cover_worker.request(book.source_path.clone());
-                }
+        let (saved_ch, saved_pg) = self.library.record_open(
+            &book.source_path,
+            book.display_title(),
+            book.format.extension(),
+        );
+        self.chapter_index = if book.chapters.is_empty() {
+            0
+        } else {
+            saved_ch.min(book.chapters.len() - 1)
+        };
+        self.page_index = if VirtualBookState::uses_visual_spreads(&book) {
+            saved_pg.min(book.visual_pages.len().saturating_sub(1))
+        } else {
+            saved_pg
+        };
+        self.view_mode = ViewMode::VirtualBook;
+        self.screen = AppScreen::Reader;
+        self.virtual_book.reset_for_book(self.page_index);
 
-                self.book = Some(book);
-                self.scroll_to_top = true;
-                self.scroll_to_block = None;
-                let _ = self.library.save_default();
-            }
-            Err(err) => {
-                self.status_error = Some(err.to_string());
-            }
+        let key = book.source_path.to_string_lossy().into_owned();
+        if self.page_cache.get_cover(&key).is_none()
+            && !self.pending_covers.contains(&book.source_path)
+        {
+            self.pending_covers.insert(book.source_path.clone());
+            self.cover_worker.request(book.source_path.clone());
         }
+
+        self.book = Some(book);
+        self.scroll_to_top = true;
+        self.scroll_to_block = None;
+        let _ = self.library.save_default();
     }
 }
 
@@ -178,8 +229,10 @@ impl eframe::App for OmniBookApp {
         }
         let pal = palette(self.library.theme);
 
-        self.poll_file_picker(ctx);
+        self.poll_file_picker();
+        self.poll_book_loader();
         self.poll_covers(ctx);
+        let _ = self.page_cache.poll_rendered(ctx);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -189,43 +242,43 @@ impl eframe::App for OmniBookApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.add_books_to_shelf(&dropped);
-            if self.screen == AppScreen::Reader {
-                if let Some(first) = dropped.first() {
-                    self.open_book_path(first);
-                }
-            }
+            self.spawn_dropped_import(ctx, dropped, self.screen == AppScreen::Reader);
         }
 
         self.handle_shortcuts(ctx);
-        self.render_toolbar(ctx, pal);
+        let mut home_nav_action = None;
+        if self.screen == AppScreen::Home {
+            render_home_sidebar(
+                ctx,
+                pal,
+                &mut self.home_section,
+                &mut self.active_collection,
+                &mut home_nav_action,
+            );
+        } else if !self.focus_mode {
+            self.render_toolbar(ctx, pal);
+        }
 
-        if self.screen == AppScreen::Reader && self.sidebar_open {
+        if self.screen == AppScreen::Reader && self.sidebar_open && !self.focus_mode {
             let side_action = render_sidebar(
                 ctx,
                 SidebarContext {
                     pal,
                     tab: &mut self.sidebar_tab,
                     book: self.book.as_ref(),
+                    word_count: self.book_word_count,
                     view_mode: self.view_mode,
                     chapter_index: self.chapter_index,
                     page_index: self.page_index,
+                    goto_page_input: &mut self.goto_page_input,
                     library: &self.library,
+                    note_composer: &mut self.note_composer,
                 },
             );
             match side_action {
                 Some(SidebarAction::SelectChapter(idx)) => self.set_chapter(idx),
                 Some(SidebarAction::SelectPage(idx)) => self.set_page(idx),
-                Some(SidebarAction::JumpBookmark {
-                    chapter_index,
-                    page_index,
-                }) => self.jump_to_bookmark(chapter_index, page_index),
-                Some(SidebarAction::RemoveBookmark(idx)) => {
-                    if let Some(book) = &self.book {
-                        self.library.remove_bookmark(&book.source_path, idx);
-                        let _ = self.library.save_default();
-                    }
-                }
+                Some(SidebarAction::Study(study_act)) => self.handle_study_action(ctx, study_act),
                 Some(SidebarAction::OpenRecent(path)) => self.open_book_path(&path),
                 None => {}
             }
@@ -234,21 +287,48 @@ impl eframe::App for OmniBookApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).fill(pal.bg))
             .show(ctx, |ui| {
-                self.render_banners(ui, pal);
+                if !self.focus_mode {
+                    self.render_banners(ui, pal);
+                }
                 if self.screen == AppScreen::Home {
-                    match render_bookshelf_home(
+                    let body_act = render_bookshelf_home(
                         ui,
                         ctx,
                         &mut self.page_cache,
                         pal,
-                        &self.library,
-                        &mut self.shelf_filter,
-                        &self.pending_covers,
-                        &mut self.show_formats_grid,
-                    ) {
-                        Some(ShelfAction::LoadBooks) => self.spawn_file_picker(false),
+                        &mut self.library,
+                        HomeViewState {
+                            section: &mut self.home_section,
+                            filter: &mut self.shelf_filter,
+                            active_collection: &mut self.active_collection,
+                            notes_filter: &mut self.home_notes_filter,
+                            pending_covers: &self.pending_covers,
+                        },
+                    );
+                    match home_nav_action.or(body_act) {
+                        Some(ShelfAction::LoadBooks) => self.spawn_file_picker(ctx, false),
+                        Some(ShelfAction::LoadFolder) => self.spawn_folder_picker(ctx),
                         Some(ShelfAction::OpenBook(path)) => self.open_book_path(&path),
+                        Some(ShelfAction::OpenBookAt {
+                            path,
+                            chapter_index,
+                            page_index,
+                        }) => {
+                            self.library
+                                .update_position(&path, chapter_index, page_index);
+                            self.open_book_path(&path);
+                        }
                         Some(ShelfAction::RemoveBook(path)) if self.library.remove_book(&path) => {
+                            self.page_cache.remove_cover(&path.to_string_lossy());
+                            let _ =
+                                std::fs::remove_file(cover_cache_path(&cover_cache_dir(), &path));
+                            let _ = self.library.save_default();
+                        }
+                        Some(ShelfAction::ThemeChanged(new_theme)) => {
+                            self.library.theme = new_theme;
+                            let _ = self.library.save_default();
+                        }
+                        Some(ShelfAction::SettingsChanged) => {
                             let _ = self.library.save_default();
                         }
                         Some(ShelfAction::RemoveBook(_)) | None => {}
@@ -256,22 +336,29 @@ impl eframe::App for OmniBookApp {
                     return;
                 }
 
+                let current_notes = self
+                    .book
+                    .as_ref()
+                    .map(|b| self.library.notes_for(&b.source_path))
+                    .unwrap_or(&[]);
                 let action = render_reader_view(
                     ui,
                     ctx,
                     &mut self.page_cache,
                     ReaderViewParams {
+                        focus_mode: self.focus_mode,
                         pal,
                         theme: self.library.theme,
                         book: self.book.as_ref(),
+                        loading_book_name: self.loading_book_name.as_deref(),
                         view_mode: self.view_mode,
                         chapter_index: self.chapter_index,
                         page_index: self.page_index,
                         font_size: self.library.font_size,
                         zoom: self.library.zoom,
                         fit_width: self.fit_width,
-                        search_query: &self.search.query,
-                        active_hit: self.search.active_hit(),
+                        search: &self.search,
+                        notes: current_notes,
                         scroll_to_top: &mut self.scroll_to_top,
                         scroll_to_block: &mut self.scroll_to_block,
                         virtual_book: &mut self.virtual_book,
@@ -281,6 +368,14 @@ impl eframe::App for OmniBookApp {
                     Some(ReaderAction::GoChapter(idx)) => self.set_chapter(idx),
                     Some(ReaderAction::GoPage(idx)) => self.set_page(idx),
                     Some(ReaderAction::SwitchToReflow) => self.view_mode = ViewMode::ReflowText,
+                    Some(ReaderAction::AnnotateBlock {
+                        chapter_index,
+                        block_index,
+                        quote,
+                    }) => {
+                        self.chapter_index = chapter_index;
+                        self.open_note_composer(Some(block_index), quote);
+                    }
                     Some(ReaderAction::VirtualBook(VirtualBookAction::SpreadChanged {
                         page_index,
                         chapter_index,
@@ -290,6 +385,7 @@ impl eframe::App for OmniBookApp {
                         self.sync_position();
                     }
                     Some(ReaderAction::VirtualBook(VirtualBookAction::BackToShelf)) => {
+                        self.focus_mode = false;
                         self.screen = AppScreen::Home;
                     }
                     None => {}
@@ -301,9 +397,11 @@ impl eframe::App for OmniBookApp {
 pub fn launch_gui(initial_file: Option<PathBuf>) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id("omnibook")
             .with_inner_size([1240.0, 820.0])
             .with_min_inner_size([760.0, 520.0])
             .with_title("OmniBook"),
+        vsync: false,
         ..Default::default()
     };
     eframe::run_native(

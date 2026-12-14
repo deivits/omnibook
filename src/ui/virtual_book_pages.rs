@@ -1,66 +1,18 @@
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Ui, Vec2};
 
-use crate::library::ReaderTheme;
-use crate::model::Book;
-use crate::ui::page_cache::PageTextureCache;
+use crate::model::{Book, VisualPageSource};
+use crate::ui::book_cover_art::{
+    book_binding_style, lerp_quad, paint_geometric_cover, paint_perspective_texture,
+};
+use crate::ui::page_cache::{PageLoadStatus, PageTextureCache};
 use crate::ui::paginator::{PageLineKind, VirtualTextPage};
-use crate::ui::theme::ThemePalette;
+pub(crate) use crate::ui::theme::{book_colors, BookColors};
+use crate::ui::toolbar::SearchState;
 use crate::ui::virtual_book_leaf::fit_aspect_rect;
-
-pub(crate) struct BookColors {
-    pub board: Color32,
-    pub board_edge: Color32,
-    pub paper: Color32,
-    pub paper_edge: Color32,
-    pub ink: Color32,
-    pub muted: Color32,
-    pub accent: Color32,
-    pub quote_bar: Color32,
-    pub code_bg: Color32,
-}
-
-pub(crate) fn book_colors(theme: ReaderTheme, pal: ThemePalette) -> BookColors {
-    match theme {
-        ReaderTheme::Paper => BookColors {
-            board: Color32::from_rgb(0x4E, 0x38, 0x29),
-            board_edge: Color32::from_rgb(0x36, 0x25, 0x1A),
-            paper: Color32::from_rgb(0xFC, 0xF9, 0xF1),
-            paper_edge: Color32::from_rgb(0xDE, 0xD5, 0xC3),
-            ink: Color32::from_rgb(0x1E, 0x1D, 0x1B),
-            muted: Color32::from_rgb(0x6B, 0x64, 0x5A),
-            accent: pal.accent,
-            quote_bar: pal.accent,
-            code_bg: Color32::from_rgb(0xEE, 0xE9, 0xDD),
-        },
-        ReaderTheme::Sepia => BookColors {
-            board: Color32::from_rgb(0x4A, 0x2E, 0x1D),
-            board_edge: Color32::from_rgb(0x30, 0x1D, 0x11),
-            paper: Color32::from_rgb(0xF8, 0xF0, 0xDC),
-            paper_edge: Color32::from_rgb(0xD3, 0xC3, 0xA4),
-            ink: Color32::from_rgb(0x38, 0x2B, 0x22),
-            muted: Color32::from_rgb(0x73, 0x5E, 0x4E),
-            accent: pal.accent,
-            quote_bar: pal.accent,
-            code_bg: Color32::from_rgb(0xEC, 0xE0, 0xC6),
-        },
-        ReaderTheme::Obsidian => BookColors {
-            board: Color32::from_rgb(0x28, 0x2D, 0x39),
-            board_edge: Color32::from_rgb(0x18, 0x1B, 0x23),
-            paper: Color32::from_rgb(0x1C, 0x1F, 0x27),
-            paper_edge: Color32::from_rgb(0x31, 0x36, 0x43),
-            ink: Color32::from_rgb(0xE2, 0xE2, 0xE6),
-            muted: Color32::from_rgb(0x94, 0x9C, 0xAA),
-            accent: pal.accent,
-            quote_bar: pal.accent,
-            code_bg: Color32::from_rgb(0x25, 0x29, 0x34),
-        },
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_static_page_face(
     ui: &mut Ui,
-    ctx: &egui::Context,
     cache: &mut PageTextureCache,
     bc: &BookColors,
     book: &Book,
@@ -70,6 +22,7 @@ pub(crate) fn paint_static_page_face(
     is_left: bool,
     rect: Rect,
     font_size: f32,
+    search: &SearchState,
 ) {
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, bc.paper);
@@ -81,107 +34,72 @@ pub(crate) fn paint_static_page_face(
     );
 
     match page_idx {
-        None if is_left => paint_ex_libris(&p, ctx, cache, bc, book, uses_visual, rect),
+        None if is_left => {}
         None => paint_colophon(&p, bc, book, rect),
-        Some(idx) if uses_visual => paint_visual_page_face(&p, ctx, cache, bc, book, idx, rect),
+        Some(idx) if uses_visual => paint_visual_page_face(&p, cache, bc, book, idx, rect),
+        Some(0) => paint_reader_cover(
+            &p,
+            cache,
+            book,
+            [
+                rect.left_top(),
+                rect.right_top(),
+                rect.right_bottom(),
+                rect.left_bottom(),
+            ],
+            rect.size(),
+        ),
         Some(idx) => {
             if let Some(page) = text_pages.get(idx) {
-                paint_text_page_face(&p, bc, book, page, idx, text_pages.len(), rect, font_size);
+                paint_text_page_face(
+                    &p,
+                    bc,
+                    book,
+                    page,
+                    idx,
+                    text_pages.len(),
+                    rect,
+                    font_size,
+                    search,
+                );
             }
         }
     }
 }
 
-fn paint_ex_libris(
+pub(crate) fn paint_reader_cover(
     p: &Painter,
-    ctx: &egui::Context,
     cache: &mut PageTextureCache,
-    bc: &BookColors,
     book: &Book,
-    uses_visual: bool,
-    rect: Rect,
+    front: [Pos2; 4],
+    page_size: Vec2,
 ) {
-    let inner = rect.shrink(18.0);
-    p.rect_stroke(
-        inner,
-        2.0,
-        Stroke::new(1.0_f32, bc.paper_edge),
-        egui::StrokeKind::Inside,
-    );
-
-    if !uses_visual {
-        if let Some(cover) = book.visual_pages.first() {
-            if let Ok((tex_id, [w, h])) = cache.get_or_load_spread_page(ctx, 0, &cover.source, 115)
-            {
-                let img_area = Rect::from_min_max(
-                    inner.left_top() + Vec2::new(16.0, 14.0),
-                    inner.right_bottom() - Vec2::new(16.0, 68.0),
-                );
-                let fitted = fit_aspect_rect(img_area, w, h);
-                p.image(
-                    tex_id,
-                    fitted,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-                p.text(
-                    Pos2::new(inner.center().x, inner.bottom() - 34.0),
-                    Align2::CENTER_CENTER,
-                    book.display_title(),
-                    FontId::proportional(14.0),
-                    bc.ink,
-                );
-                if let Some(author) = &book.metadata.author {
-                    p.text(
-                        Pos2::new(inner.center().x, inner.bottom() - 16.0),
-                        Align2::CENTER_CENTER,
-                        author,
-                        FontId::proportional(11.5),
-                        bc.muted,
-                    );
-                }
-                return;
-            }
+    // The cover has no chapter or block, so it cannot alias a paragraph image.
+    const COVER_KEY: (usize, usize) = (usize::MAX, 0);
+    if let Some(VisualPageSource::InMemory(img)) = book.visual_pages.first().map(|v| &v.source) {
+        if let Some((texture, [w, h])) = cache.get_or_load_inline(p.ctx(), COVER_KEY, img) {
+            let bounds = Rect::from_min_size(Pos2::ZERO, page_size);
+            let fitted = fit_aspect_rect(bounds, w, h);
+            let uv = |pos: Pos2| lerp_quad(front, pos.x / page_size.x, pos.y / page_size.y);
+            paint_perspective_texture(
+                p,
+                [
+                    uv(fitted.left_top()),
+                    uv(fitted.right_top()),
+                    uv(fitted.right_bottom()),
+                    uv(fitted.left_bottom()),
+                ],
+                texture.id(),
+            );
+            return;
         }
     }
-
-    p.text(
-        Pos2::new(inner.center().x, inner.top() + inner.height() * 0.25),
-        Align2::CENTER_CENTER,
-        "EX LIBRIS · OMNIBOOK",
-        FontId::proportional(10.5),
-        bc.muted,
-    );
-    let title_g = p.layout(
-        book.display_title().to_owned(),
-        FontId::proportional(20.0),
-        bc.ink,
-        (inner.width() - 32.0).max(80.0),
-    );
-    let title_sz = title_g.size();
-    p.galley(
-        Pos2::new(
-            inner.center().x - title_sz.x * 0.5,
-            inner.center().y - title_sz.y * 0.5 - 12.0,
-        ),
-        title_g,
-        bc.ink,
-    );
-    if let Some(author) = &book.metadata.author {
-        p.text(
-            Pos2::new(inner.center().x, inner.center().y + title_sz.y * 0.5 + 8.0),
-            Align2::CENTER_TOP,
-            author,
-            FontId::proportional(13.0),
-            bc.muted,
-        );
-    }
-    p.text(
-        Pos2::new(inner.center().x, inner.bottom() - 18.0),
-        Align2::CENTER_BOTTOM,
-        format!(".{}", book.format.extension().to_uppercase()),
-        FontId::proportional(11.0),
-        bc.accent,
+    paint_geometric_cover(
+        p,
+        front,
+        book.display_title(),
+        book.metadata.author.as_deref(),
+        book_binding_style(&book.source_path.to_string_lossy()),
     );
 }
 
@@ -218,7 +136,6 @@ fn paint_colophon(p: &Painter, bc: &BookColors, book: &Book, rect: Rect) {
 
 fn paint_visual_page_face(
     p: &Painter,
-    ctx: &egui::Context,
     cache: &mut PageTextureCache,
     bc: &BookColors,
     book: &Book,
@@ -232,8 +149,8 @@ fn paint_visual_page_face(
         rect.left_top() + Vec2::new(12.0, 12.0),
         rect.right_bottom() - Vec2::new(12.0, 26.0),
     );
-    match cache.get_or_load_spread_page(ctx, page_idx, &vpage.source, 115) {
-        Ok((tex_id, [w, h])) => {
+    match cache.request_spread_page(page_idx, &vpage.source, 115) {
+        PageLoadStatus::Ready(tex_id, [w, h]) => {
             let fitted = fit_aspect_rect(content_rect, w, h);
             p.image(
                 tex_id,
@@ -242,7 +159,16 @@ fn paint_visual_page_face(
                 Color32::WHITE,
             );
         }
-        Err(err) => {
+        PageLoadStatus::Loading => {
+            p.text(
+                content_rect.center(),
+                Align2::CENTER_CENTER,
+                format!("Renderizando página {}...", page_idx + 1),
+                FontId::proportional(12.5),
+                bc.muted,
+            );
+        }
+        PageLoadStatus::Error(err) => {
             let g = p.layout(
                 format!("No se pudo cargar la página {}: {err}", page_idx + 1),
                 FontId::proportional(12.0),
@@ -271,6 +197,7 @@ fn paint_text_page_face(
     total_pages: usize,
     rect: Rect,
     font_size: f32,
+    search: &SearchState,
 ) {
     let header_text = if page.chapter_title.trim().is_empty() {
         book.display_title()
@@ -299,6 +226,31 @@ fn paint_text_page_face(
     for line in &page.lines {
         if y + line_h > rect.bottom() - 22.0 {
             break;
+        }
+        if let Some(blk_idx) = line.block_index {
+            if search.is_match(page.chapter_index, blk_idx) {
+                let is_active = search.active_hit().is_some_and(|h| {
+                    h.chapter_index == page.chapter_index && h.block_index == blk_idx
+                });
+                let fill = if is_active {
+                    bc.highlight_bg
+                } else {
+                    Color32::from_rgba_unmultiplied(
+                        bc.highlight_bg.r(),
+                        bc.highlight_bg.g(),
+                        bc.highlight_bg.b(),
+                        110,
+                    )
+                };
+                p.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(left_x - 3.0, y),
+                        Pos2::new(right_x + 3.0, y + line_h - 1.0),
+                    ),
+                    2.0,
+                    fill,
+                );
+            }
         }
         match line.kind {
             PageLineKind::ChapterTitle => {

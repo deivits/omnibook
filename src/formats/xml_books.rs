@@ -92,6 +92,7 @@ pub fn load_epub(path: &Path, data: &[u8]) -> Result<Book, BookError> {
         metadata,
         chapters,
         visual_pages,
+        toc: Vec::new(),
         preferred_view: ViewMode::ReflowText,
         warnings,
     })
@@ -106,9 +107,13 @@ fn push_html_chapter(chapters: &mut Vec<Chapter>, html_bytes: &[u8]) {
             _ => None,
         });
         let title = heading
-            .or(ch_title)
+            .or_else(|| ch_title.filter(|t| !t.trim().starts_with("/tmp/")))
             .unwrap_or_else(|| format!("Capítulo {}", chapters.len() + 1));
-        chapters.push(Chapter { title, blocks });
+        chapters.push(Chapter {
+            title,
+            page_index: None,
+            blocks,
+        });
     }
 }
 

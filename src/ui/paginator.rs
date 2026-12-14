@@ -14,6 +14,7 @@ pub enum PageLineKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageLine {
     pub kind: PageLineKind,
+    pub block_index: Option<usize>,
     pub text: String,
 }
 
@@ -33,7 +34,13 @@ pub fn paginate_book(
 ) -> Vec<VirtualTextPage> {
     let max_chars = chars_per_line.max(8);
     let max_lines = lines_per_page.max(1);
-    let mut pages = Vec::new();
+    // Reserve the solo front face. Content starts on the first open spread.
+    let mut pages = vec![VirtualTextPage {
+        page_index: 0,
+        chapter_index: 0,
+        chapter_title: book.display_title().to_owned(),
+        lines: Vec::new(),
+    }];
 
     for (chapter_index, chapter) in book.chapters.iter().enumerate() {
         let mut lines: Vec<PageLine> = Vec::new();
@@ -41,30 +48,39 @@ pub fn paginate_book(
             push_wrapped_lines(
                 &mut lines,
                 PageLineKind::ChapterTitle,
+                None,
                 chapter.title.trim(),
                 max_chars,
             );
         }
-        for block in &chapter.blocks {
+        for (blk_idx, block) in chapter.blocks.iter().enumerate() {
+            let b = Some(blk_idx);
             match block {
                 Block::Heading { level, text } => {
-                    push_wrapped_lines(&mut lines, PageLineKind::Heading(*level), text, max_chars);
+                    push_wrapped_lines(
+                        &mut lines,
+                        PageLineKind::Heading(*level),
+                        b,
+                        text,
+                        max_chars,
+                    );
                 }
                 Block::Paragraph(text) => {
-                    push_wrapped_lines(&mut lines, PageLineKind::Body, text, max_chars);
+                    push_wrapped_lines(&mut lines, PageLineKind::Body, b, text, max_chars);
                 }
                 Block::Quote(text) => {
-                    push_wrapped_lines(&mut lines, PageLineKind::Quote, text, max_chars);
+                    push_wrapped_lines(&mut lines, PageLineKind::Quote, b, text, max_chars);
                 }
                 Block::Code(text) => {
-                    push_wrapped_lines(&mut lines, PageLineKind::Code, text, max_chars);
+                    push_wrapped_lines(&mut lines, PageLineKind::Code, b, text, max_chars);
                 }
                 Block::ListItem(text) => {
-                    push_wrapped_lines(&mut lines, PageLineKind::ListItem, text, max_chars);
+                    push_wrapped_lines(&mut lines, PageLineKind::ListItem, b, text, max_chars);
                 }
                 Block::Separator => {
                     lines.push(PageLine {
                         kind: PageLineKind::Separator,
+                        block_index: b,
                         text: String::new(),
                     });
                 }
@@ -88,7 +104,13 @@ pub fn paginate_book(
     pages
 }
 
-fn push_wrapped_lines(out: &mut Vec<PageLine>, kind: PageLineKind, text: &str, max_chars: usize) {
+fn push_wrapped_lines(
+    out: &mut Vec<PageLine>,
+    kind: PageLineKind,
+    block_index: Option<usize>,
+    text: &str,
+    max_chars: usize,
+) {
     let mut current = String::new();
     let mut current_len = 0usize;
 
@@ -98,6 +120,7 @@ fn push_wrapped_lines(out: &mut Vec<PageLine>, kind: PageLineKind, text: &str, m
             if !current.is_empty() {
                 out.push(PageLine {
                     kind,
+                    block_index,
                     text: std::mem::take(&mut current),
                 });
                 current_len = 0;
@@ -110,6 +133,7 @@ fn push_wrapped_lines(out: &mut Vec<PageLine>, kind: PageLineKind, text: &str, m
                 if chunk_len == max_chars {
                     out.push(PageLine {
                         kind,
+                        block_index,
                         text: std::mem::take(&mut chunk),
                     });
                     chunk_len = 0;
@@ -132,6 +156,7 @@ fn push_wrapped_lines(out: &mut Vec<PageLine>, kind: PageLineKind, text: &str, m
         } else {
             out.push(PageLine {
                 kind,
+                block_index,
                 text: std::mem::take(&mut current),
             });
             current.push_str(word);
@@ -142,6 +167,7 @@ fn push_wrapped_lines(out: &mut Vec<PageLine>, kind: PageLineKind, text: &str, m
     if !current.is_empty() {
         out.push(PageLine {
             kind,
+            block_index,
             text: current,
         });
     }

@@ -323,6 +323,7 @@ pub fn plain_text_to_chapters(text: &str, default_title: &str) -> Vec<Chapter> {
             if !current_blocks.is_empty() {
                 chapters.push(Chapter {
                     title: current_title,
+                    page_index: None,
                     blocks: std::mem::take(&mut current_blocks),
                 });
             }
@@ -339,6 +340,7 @@ pub fn plain_text_to_chapters(text: &str, default_title: &str) -> Vec<Chapter> {
     if !current_blocks.is_empty() {
         chapters.push(Chapter {
             title: current_title,
+            page_index: None,
             blocks: current_blocks,
         });
     }
