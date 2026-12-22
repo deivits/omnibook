@@ -147,7 +147,9 @@ pub fn open_book(path: &Path) -> Result<Book, BookError> {
 
 pub fn open_book_fast(path: &Path) -> Result<Book, BookError> {
     match BookFormat::from_path(path) {
-        Some(BookFormat::Pdf) if find_tool("pdftoppm") => visual_docs::load_pdf_fast(path),
+        Some(BookFormat::Pdf) if find_tool("pdftoppm") || crate::android_bridge::is_available() => {
+            visual_docs::load_pdf_fast(path)
+        }
         Some(BookFormat::Cbz) => comics_render::load_cbz_from_file(path),
         _ => open_book(path),
     }

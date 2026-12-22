@@ -69,6 +69,14 @@ impl<K: Eq, V> BoundedCache<K, V> {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
+
+    pub fn find_by(&self, predicate: impl Fn(&K) -> bool) -> Option<&V> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(k, _)| predicate(k))
+            .map(|(_, v)| v)
+    }
 }
 
 pub struct CachedTexture {
@@ -234,6 +242,24 @@ impl PageTextureCache {
         self.clear_book_textures();
         self.covers.clear();
         self.missing_disk_covers.clear();
+    }
+
+    pub fn request_page_smooth(
+        &mut self,
+        page_index: usize,
+        source: &VisualPageSource,
+        dpi: u16,
+    ) -> PageLoadStatus {
+        match self.request_page(page_index, source, dpi) {
+            PageLoadStatus::Loading => self
+                .pages
+                .textures
+                .find_by(|(p, _)| *p == page_index)
+                .map_or(PageLoadStatus::Loading, |c| {
+                    PageLoadStatus::Ready(c.texture.id(), c.size)
+                }),
+            other => other,
+        }
     }
 
     /// Clears all textures and cancels in-flight renders for the currently open book.
@@ -418,22 +444,6 @@ impl PageTextureCache {
 }
 
 fn upload_page_image(ctx: &egui::Context, name: &str, img: &PageImage) -> Option<CachedTexture> {
-    if img.width == 0 || img.height == 0 {
-        return None;
-    }
-    let expected = (img.width as usize)
-        .checked_mul(img.height as usize)?
-        .checked_mul(4)?;
-    if img.rgba.len() != expected {
-        return None;
-    }
-    let color_image = egui::ColorImage::from_rgba_unmultiplied(
-        [img.width as usize, img.height as usize],
-        &img.rgba,
-    );
-    let texture = ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR);
-    Some(CachedTexture {
-        texture,
-        size: [img.width, img.height],
-    })
+    let (texture, size) = crate::ui::mobile_layout::upload_rgba_texture(ctx, name, img)?;
+    Some(CachedTexture { texture, size })
 }

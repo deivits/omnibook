@@ -1,6 +1,6 @@
 use crate::model::{Block, Book};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PageLineKind {
     ChapterTitle,
     Heading(u8),
@@ -32,7 +32,16 @@ pub fn paginate_book(
     chars_per_line: usize,
     lines_per_page: usize,
 ) -> Vec<VirtualTextPage> {
-    let max_chars = chars_per_line.max(8);
+    paginate_with(book, lines_per_page, |lines, kind, idx, text| {
+        push_wrapped_lines(lines, kind, idx, text, chars_per_line.max(8) as f32, |_| 1.);
+    })
+}
+
+pub(super) fn paginate_with(
+    book: &Book,
+    lines_per_page: usize,
+    mut append: impl FnMut(&mut Vec<PageLine>, PageLineKind, Option<usize>, &str),
+) -> Vec<VirtualTextPage> {
     let max_lines = lines_per_page.max(1);
     // Reserve the solo front face. Content starts on the first open spread.
     let mut pages = vec![VirtualTextPage {
@@ -44,50 +53,38 @@ pub fn paginate_book(
 
     for (chapter_index, chapter) in book.chapters.iter().enumerate() {
         let mut lines: Vec<PageLine> = Vec::new();
-        if !chapter.title.trim().is_empty() {
-            push_wrapped_lines(
+        let title = chapter.title.trim();
+        let titled = matches!(
+            chapter.blocks.first(),
+            Some(Block::Heading { text, .. }) if text.trim() == title && !title.is_empty()
+        );
+        if !title.is_empty() {
+            append(
                 &mut lines,
                 PageLineKind::ChapterTitle,
-                None,
-                chapter.title.trim(),
-                max_chars,
+                titled.then_some(0),
+                title,
             );
         }
-        for (blk_idx, block) in chapter.blocks.iter().enumerate() {
-            let b = Some(blk_idx);
-            match block {
-                Block::Heading { level, text } => {
-                    push_wrapped_lines(
-                        &mut lines,
-                        PageLineKind::Heading(*level),
-                        b,
-                        text,
-                        max_chars,
-                    );
-                }
-                Block::Paragraph(text) => {
-                    push_wrapped_lines(&mut lines, PageLineKind::Body, b, text, max_chars);
-                }
-                Block::Quote(text) => {
-                    push_wrapped_lines(&mut lines, PageLineKind::Quote, b, text, max_chars);
-                }
-                Block::Code(text) => {
-                    push_wrapped_lines(&mut lines, PageLineKind::Code, b, text, max_chars);
-                }
-                Block::ListItem(text) => {
-                    push_wrapped_lines(&mut lines, PageLineKind::ListItem, b, text, max_chars);
-                }
+        for (idx, block) in chapter.blocks.iter().enumerate().skip(usize::from(titled)) {
+            let (kind, text) = match block {
+                Block::Heading { level, text } => (PageLineKind::Heading(*level), text),
+                Block::Paragraph(text) => (PageLineKind::Body, text),
+                Block::Quote(text) => (PageLineKind::Quote, text),
+                Block::Code(text) => (PageLineKind::Code, text),
+                Block::ListItem(text) => (PageLineKind::ListItem, text),
                 Block::Separator => {
                     lines.push(PageLine {
                         kind: PageLineKind::Separator,
-                        block_index: b,
+                        block_index: Some(idx),
                         text: String::new(),
                     });
+                    continue;
                 }
-                Block::Image(_) => {}
-            }
+                Block::Image(_) => continue,
+            };
+            append(&mut lines, kind, Some(idx), text);
         }
-
         if lines.is_empty() {
             continue;
         }
@@ -104,72 +101,52 @@ pub fn paginate_book(
     pages
 }
 
-fn push_wrapped_lines(
+pub(super) fn push_wrapped_lines(
     out: &mut Vec<PageLine>,
     kind: PageLineKind,
     block_index: Option<usize>,
     text: &str,
-    max_chars: usize,
+    limit: f32,
+    mut measure: impl FnMut(char) -> f32,
 ) {
-    let mut current = String::new();
-    let mut current_len = 0usize;
-
-    for word in text.split_whitespace() {
-        let word_len = word.chars().count();
-        if word_len > max_chars {
-            if !current.is_empty() {
-                out.push(PageLine {
-                    kind,
-                    block_index,
-                    text: std::mem::take(&mut current),
-                });
-                current_len = 0;
-            }
-            let mut chunk = String::new();
-            let mut chunk_len = 0usize;
-            for ch in word.chars() {
-                chunk.push(ch);
-                chunk_len += 1;
-                if chunk_len == max_chars {
-                    out.push(PageLine {
-                        kind,
-                        block_index,
-                        text: std::mem::take(&mut chunk),
-                    });
-                    chunk_len = 0;
-                }
-            }
-            if !chunk.is_empty() {
-                current = chunk;
-                current_len = chunk_len;
-            }
-            continue;
-        }
-
-        if current.is_empty() {
-            current.push_str(word);
-            current_len = word_len;
-        } else if current_len + 1 + word_len <= max_chars {
-            current.push(' ');
-            current.push_str(word);
-            current_len += 1 + word_len;
-        } else {
-            out.push(PageLine {
-                kind,
-                block_index,
-                text: std::mem::take(&mut current),
-            });
-            current.push_str(word);
-            current_len = word_len;
-        }
-    }
-
-    if !current.is_empty() {
+    let mut line = String::new();
+    let mut used = 0.;
+    let space = measure(' ');
+    let mut flush = |line: &mut String| {
         out.push(PageLine {
             kind,
             block_index,
-            text: current,
+            text: std::mem::take(line),
         });
+    };
+    for word in text.split_whitespace() {
+        let width: f32 = word.chars().map(&mut measure).sum();
+        if !line.is_empty() {
+            if used + space + width > limit {
+                flush(&mut line);
+                used = 0.;
+            } else {
+                line.push(' ');
+                used += space;
+            }
+        }
+        if width <= limit {
+            line.push_str(word);
+            used += width;
+        } else {
+            for ch in word.chars() {
+                let w = measure(ch);
+                if !line.is_empty() && used + w > limit {
+                    flush(&mut line);
+                    used = 0.;
+                }
+                line.push(ch);
+                used += w;
+            }
+        }
+    }
+    if !line.is_empty() {
+        flush(&mut line);
     }
 }
 

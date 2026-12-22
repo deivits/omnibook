@@ -1,3 +1,7 @@
+mod nav;
+pub(super) mod paper;
+mod position;
+
 use std::path::PathBuf;
 
 use egui::{RichText, Sense, Ui};
@@ -5,10 +9,8 @@ use egui::{RichText, Sense, Ui};
 use crate::library::ReaderTheme;
 use crate::model::{Book, ViewMode};
 use crate::ui::page_cache::PageTextureCache;
-use crate::ui::page_flip::{compute_book_spread_layout, FlipDirection, FlipEvent, PageFlipState};
-use crate::ui::paginator::{
-    page_to_spread, paginate_book, spread_pages, total_spreads, VirtualTextPage,
-};
+use crate::ui::page_flip::{FlipDirection, FlipEvent, PageFlipState};
+use crate::ui::paginator::{spread_pages, VirtualTextPage};
 use crate::ui::theme::ThemePalette;
 use crate::ui::toolbar::SearchState;
 use crate::ui::virtual_book_leaf::{
@@ -31,6 +33,9 @@ pub struct VirtualBookState {
     pub spread_index: usize,
     pub flip: PageFlipState,
     pub text_pages: Vec<VirtualTextPage>,
+    single: bool,
+    selected_page: Option<usize>,
+    pending_chapter: Option<(usize, Option<usize>)>,
     layout_key: Option<(PathBuf, u32, u32, u32)>,
 }
 
@@ -40,18 +45,24 @@ impl VirtualBookState {
     }
 
     pub fn reset_for_book(&mut self, page_index: usize) {
-        self.spread_index = page_to_spread(page_index);
-        self.flip = PageFlipState::Idle;
+        self.single = false;
+        self.sync_to_page(page_index);
         self.text_pages.clear();
         self.layout_key = None;
     }
 
     pub fn sync_to_page(&mut self, page_index: usize) {
-        self.spread_index = page_to_spread(page_index);
+        self.selected_page = Some(page_index);
+        self.pending_chapter = None;
+        self.spread_index = self.index_of(page_index);
         self.flip = PageFlipState::Idle;
     }
 
     pub fn sync_to_chapter(&mut self, chapter_index: usize) -> Option<usize> {
+        if self.text_pages.is_empty() {
+            self.pending_chapter = Some((chapter_index, None));
+            return None;
+        }
         let page_idx = self
             .text_pages
             .iter()
@@ -64,6 +75,10 @@ impl VirtualBookState {
     }
 
     pub fn sync_to_block(&mut self, chapter_index: usize, block_index: usize) -> Option<usize> {
+        if self.text_pages.is_empty() {
+            self.pending_chapter = Some((chapter_index, Some(block_index)));
+            return None;
+        }
         let page_idx = self
             .text_pages
             .iter()
@@ -103,9 +118,9 @@ impl VirtualBookState {
 
     pub fn current_total_spreads(&self, book: &Book) -> usize {
         if Self::uses_visual_spreads(book) {
-            total_spreads(book.visual_pages.len())
+            self.count(book.visual_pages.len())
         } else {
-            total_spreads(self.text_pages.len())
+            self.count(self.text_pages.len())
         }
     }
 
@@ -116,8 +131,7 @@ impl VirtualBookState {
         } else {
             self.text_pages.len()
         };
-        let (left, right) = spread_pages(self.spread_index, total);
-        let page_index = left.or(right).unwrap_or(0);
+        let page_index = self.active_page(total);
         let chapter_index = if uses_visual {
             0
         } else {
@@ -144,27 +158,39 @@ pub fn render_virtual_book(
 ) -> Option<VirtualBookAction> {
     let mut action = None;
     let mut desk_rect = ui.available_rect_before_wrap();
-    let nav_h = if focus_mode { 0.0 } else { 44.0 };
-    desk_rect.set_height((desk_rect.height() - nav_h).max(240.0));
-
-    let initial_layout = compute_book_spread_layout(desk_rect, state.spread_index, None);
-    let uses_visual = VirtualBookState::uses_visual_spreads(book);
-    if !uses_visual {
-        ensure_text_pagination(
-            book,
-            state,
-            initial_layout.page_w,
-            initial_layout.page_h,
-            font_size,
-        );
+    let compact = super::mobile_layout::ViewportClass::from_screen(ctx).is_compact()
+        || desk_rect.width() < 580.;
+    let side_nav = compact && !focus_mode && desk_rect.width() >= 560. && desk_rect.height() < 340.;
+    let nav_h = if focus_mode || side_nav {
+        0.
+    } else if compact && desk_rect.height() >= 420. {
+        94.
+    } else if compact {
+        55.
+    } else {
+        44.
+    };
+    desk_rect.set_height((desk_rect.height() - nav_h).max(100.));
+    let full_desk = desk_rect;
+    if side_nav {
+        desk_rect = desk_rect.shrink2(egui::vec2(nav::SIDE_WIDTH, 0.));
     }
-
+    let single = desk_rect.width() < 580. || desk_rect.height() < 340.;
+    let initial = paper::layout(desk_rect, single, state.spread_index, None);
+    let uses_visual = VirtualBookState::uses_visual_spreads(book);
+    if state.prepare(ui, book, &initial, font_size, single) {
+        let (page_index, chapter_index) = state.current_location(book);
+        action = Some(VirtualBookAction::SpreadChanged {
+            page_index,
+            chapter_index,
+        });
+    }
     let total_pages = if uses_visual {
         book.visual_pages.len()
     } else {
         state.text_pages.len()
     };
-    let total_sp = total_spreads(total_pages);
+    let total_sp = state.count(total_pages);
     if total_sp == 0 {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new("Este libro no contiene páginas visibles.").color(pal.muted));
@@ -183,6 +209,7 @@ pub fn render_virtual_book(
             FlipDirection::Backward if state.spread_index > 0 => state.spread_index -= 1,
             _ => {}
         }
+        state.selected_page = None;
         let (page_index, chapter_index) = state.current_location(book);
         action = Some(VirtualBookAction::SpreadChanged {
             page_index,
@@ -194,12 +221,20 @@ pub fn render_virtual_book(
     }
 
     let active_flip = state.flip.active_params();
-    let layout = compute_book_spread_layout(
+    let layout = paper::layout(
         desk_rect,
+        single,
         state.spread_index,
         active_flip.map(|(dir, prog, _)| (dir, prog)),
     );
 
+    let separate_cover = single && !uses_visual && layout.page_w > layout.page_h;
+    let cover = paper::front_cover(&layout);
+    let layout = if separate_cover && state.spread_index == 0 && active_flip.is_none() {
+        cover
+    } else {
+        layout
+    };
     ui.allocate_rect(desk_rect, Sense::hover());
     let book_resp = ui.interact(
         layout.book_rect,
@@ -207,16 +242,16 @@ pub fn render_virtual_book(
         Sense::click_and_drag(),
     );
 
-    let (cur_left, cur_right) = spread_pages(state.spread_index, total_pages);
+    let (cur_left, cur_right) = state.pages_at(state.spread_index, total_pages);
     let (under_left, under_right) = match active_flip {
         None => (cur_left, cur_right),
         Some((FlipDirection::Forward, _, _)) => {
             let (_, next_right) =
-                spread_pages((state.spread_index + 1).min(total_sp - 1), total_pages);
+                state.pages_at((state.spread_index + 1).min(total_sp - 1), total_pages);
             (cur_left, next_right)
         }
         Some((FlipDirection::Backward, _, _)) => {
-            let (prev_left, _) = spread_pages(state.spread_index.saturating_sub(1), total_pages);
+            let (prev_left, _) = state.pages_at(state.spread_index.saturating_sub(1), total_pages);
             (prev_left, cur_right)
         }
     };
@@ -266,17 +301,35 @@ pub fn render_virtual_book(
     }
 
     if let Some((dir, progress, pointer_y)) = active_flip {
-        let (front_pg, back_pg) = match dir {
-            FlipDirection::Forward => {
-                let (next_left, _) =
-                    spread_pages((state.spread_index + 1).min(total_sp - 1), total_pages);
-                (cur_right, next_left)
+        let (dir, progress, front_pg, back_pg) = if single {
+            match dir {
+                FlipDirection::Forward => (dir, progress * 0.5, cur_right, None),
+                FlipDirection::Backward => (
+                    FlipDirection::Forward,
+                    (1. - progress) * 0.5,
+                    state.spread_index.checked_sub(1),
+                    None,
+                ),
             }
-            FlipDirection::Backward => {
-                let (_, prev_right) =
-                    spread_pages(state.spread_index.saturating_sub(1), total_pages);
-                (cur_left, prev_right)
-            }
+        } else {
+            let (front_pg, back_pg) = match dir {
+                FlipDirection::Forward => {
+                    let (next_left, _) =
+                        state.pages_at((state.spread_index + 1).min(total_sp - 1), total_pages);
+                    (cur_right, next_left)
+                }
+                FlipDirection::Backward => {
+                    let (_, prev_right) =
+                        spread_pages(state.spread_index.saturating_sub(1), total_pages);
+                    (cur_left, prev_right)
+                }
+            };
+            (dir, progress, front_pg, back_pg)
+        };
+        let leaf = if separate_cover && front_pg == Some(0) {
+            cover
+        } else {
+            layout
         };
         paint_turning_leaf(
             ui.painter(),
@@ -285,10 +338,10 @@ pub fn render_virtual_book(
             book,
             &state.text_pages,
             uses_visual,
-            layout.spine_x,
-            layout.book_top,
-            layout.page_w,
-            layout.page_h,
+            leaf.spine_x,
+            leaf.book_top,
+            leaf.page_w,
+            leaf.page_h,
             dir,
             progress,
             pointer_y,
@@ -299,27 +352,39 @@ pub fn render_virtual_book(
 
     let can_prev = state.spread_index > 0;
     let can_next = state.spread_index + 1 < total_sp;
-    handle_book_pointer(
-        ui,
-        ctx,
-        &book_resp,
-        layout.book_rect,
-        desk_rect.center().x,
-        layout.spine_x,
-        layout.page_w,
-        bc.paper_edge,
-        state,
-        total_sp,
-        can_prev,
-        can_next,
-    );
+    if !crate::ui::reader_controls::tapped_to_exit(ctx, focus_mode) {
+        handle_book_pointer(
+            ui,
+            ctx,
+            &book_resp,
+            layout.book_rect,
+            desk_rect.center().x,
+            if single {
+                layout.book_rect.center().x
+            } else {
+                layout.spine_x
+            },
+            layout.page_w,
+            bc.paper_edge,
+            state,
+            total_sp,
+            can_prev,
+            can_next,
+        );
+    }
 
     if uses_visual && !state.flip.is_active() {
-        prefetch_neighbor_spreads(cache, book, state.spread_index, total_sp, total_pages);
+        prefetch_neighbor_spreads(cache, book, state, total_sp, total_pages);
     }
 
     if !focus_mode {
-        render_bottom_nav(ui, pal, state, total_sp, total_pages, book, &mut action);
+        if side_nav {
+            nav::side_nav(ui, pal, full_desk, state, total_sp);
+        } else if compact {
+            nav::compact_nav(ui, pal, state, book, total_sp, nav_h > 60., &mut action);
+        } else {
+            nav::render_bottom_nav(ui, pal, state, total_sp, total_pages, book, &mut action);
+        }
     }
     action
 }
@@ -327,118 +392,19 @@ pub fn render_virtual_book(
 fn prefetch_neighbor_spreads(
     cache: &mut PageTextureCache,
     book: &Book,
-    spread_idx: usize,
+    state: &VirtualBookState,
     total_sp: usize,
     total_pages: usize,
 ) {
+    let spread_idx = state.spread_index;
     let next_sp = (spread_idx + 1 < total_sp).then_some(spread_idx + 1);
     let prev_sp = spread_idx.checked_sub(1);
     for sp in next_sp.into_iter().chain(prev_sp) {
-        let (left, right) = spread_pages(sp, total_pages);
+        let (left, right) = state.pages_at(sp, total_pages);
         for pg_idx in left.into_iter().chain(right) {
             if let Some(vpage) = book.visual_pages.get(pg_idx) {
                 cache.prefetch_spread_page(pg_idx, &vpage.source, 115);
             }
         }
     }
-}
-
-fn ensure_text_pagination(
-    book: &Book,
-    state: &mut VirtualBookState,
-    page_w: f32,
-    page_h: f32,
-    font_size: f32,
-) {
-    let key = (
-        book.source_path.clone(),
-        (page_w / 16.0).round() as u32,
-        (page_h / 16.0).round() as u32,
-        (font_size * 2.0).round() as u32,
-    );
-    if state.layout_key.as_ref() == Some(&key) {
-        return;
-    }
-    let was_initialized = state.layout_key.is_some();
-    let old_total = state.text_pages.len();
-    let (ol, or) = spread_pages(state.spread_index, old_total);
-    let old_page = ol.or(or).unwrap_or(0);
-
-    let usable_w = (page_w - 48.0).max(120.0);
-    let usable_h = (page_h - 64.0).max(120.0);
-    let chars_per_line = (usable_w / (font_size * 0.52).max(6.0))
-        .floor()
-        .clamp(24.0, 92.0) as usize;
-    let lines_per_page = (usable_h / (font_size * 1.38).max(15.0))
-        .floor()
-        .clamp(8.0, 48.0) as usize;
-
-    state.text_pages = paginate_book(book, chars_per_line, lines_per_page);
-    state.layout_key = Some(key);
-    let new_total = state.text_pages.len();
-    if was_initialized && old_total > 0 && new_total > 0 {
-        let mapped = ((old_page * new_total) / old_total).max(usize::from(old_page > 0));
-        state.spread_index = page_to_spread(mapped.min(new_total - 1));
-    } else if new_total > 0 {
-        state.spread_index = state.spread_index.min(total_spreads(new_total) - 1);
-    } else {
-        state.spread_index = 0;
-    }
-}
-
-fn render_bottom_nav(
-    ui: &mut Ui,
-    pal: ThemePalette,
-    state: &mut VirtualBookState,
-    total_sp: usize,
-    total_pages: usize,
-    book: &Book,
-    action: &mut Option<VirtualBookAction>,
-) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                state.spread_index > 0,
-                egui::Button::new("« Página anterior"),
-            )
-            .clicked()
-        {
-            state.start_flip(FlipDirection::Backward, total_sp);
-        }
-
-        let label = match spread_pages(state.spread_index, total_pages) {
-            (None, Some(0)) => format!("Portada · Pág. 1 de {total_pages}"),
-            (Some(l), Some(r)) => format!("Páginas {}–{} de {total_pages}", l + 1, r + 1),
-            (Some(l), None) => format!("Página {} de {total_pages} · Fin", l + 1),
-            _ => format!("{} / {}", state.spread_index + 1, total_sp),
-        };
-        ui.label(RichText::new(label).strong().color(pal.text));
-
-        if total_sp > 1 {
-            let mut sp_num = state.spread_index + 1;
-            if ui
-                .add(egui::Slider::new(&mut sp_num, 1..=total_sp).show_value(false))
-                .changed()
-            {
-                state.spread_index = sp_num - 1;
-                state.flip = PageFlipState::Idle;
-                let (page_index, chapter_index) = state.current_location(book);
-                *action = Some(VirtualBookAction::SpreadChanged {
-                    page_index,
-                    chapter_index,
-                });
-            }
-        }
-
-        if ui
-            .add_enabled(
-                state.spread_index + 1 < total_sp,
-                egui::Button::new("Siguiente página »"),
-            )
-            .clicked()
-        {
-            state.start_flip(FlipDirection::Forward, total_sp);
-        }
-    });
 }

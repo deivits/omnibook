@@ -2168,8 +2168,9 @@ dependencies = [
 
 [[package]]
 name = "omnibook"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
+ "android-activity",
  "base64",
  "eframe",
  "egui",

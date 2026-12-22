@@ -8,6 +8,7 @@ use crate::ui::page_cache::{PageLoadStatus, PageTextureCache};
 use crate::ui::paginator::{PageLineKind, VirtualTextPage};
 pub(crate) use crate::ui::theme::{book_colors, BookColors};
 use crate::ui::toolbar::SearchState;
+use crate::ui::virtual_book::paper::{line_font, line_height};
 use crate::ui::virtual_book_leaf::fit_aspect_rect;
 
 #[allow(clippy::too_many_arguments)]
@@ -103,33 +104,37 @@ pub(crate) fn paint_reader_cover(
     );
 }
 
+fn running_title(p: &Painter, rect: Rect, title: &str, ink: Color32) {
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(title.into(), FontId::proportional(11.), ink);
+    job.wrap.max_width = rect.width().max(20.);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let text = p.layout_job(job);
+    p.galley(rect.center() - text.size() / 2., text, ink);
+}
+
 fn paint_colophon(p: &Painter, bc: &BookColors, book: &Book, rect: Rect) {
-    let inner = rect.shrink(20.0);
+    let inner = rect.shrink(16.);
     p.rect_stroke(
         inner,
-        2.0,
-        Stroke::new(1.0_f32, bc.paper_edge),
+        2.,
+        Stroke::new(1_f32, bc.paper_edge),
         egui::StrokeKind::Inside,
     );
     p.text(
-        Pos2::new(inner.center().x, inner.center().y - 24.0),
+        inner.center() - egui::vec2(0., 22.),
         Align2::CENTER_CENTER,
         "Fin del libro",
-        FontId::proportional(18.0),
+        FontId::proportional(18.),
         bc.ink,
     );
+    running_title(p, inner.shrink(8.), book.display_title(), bc.muted);
     p.text(
-        Pos2::new(inner.center().x, inner.center().y + 4.0),
-        Align2::CENTER_CENTER,
-        book.display_title(),
-        FontId::proportional(12.5),
-        bc.muted,
-    );
-    p.text(
-        Pos2::new(inner.center().x, inner.bottom() - 18.0),
+        Pos2::new(inner.center().x, inner.bottom() - 18.),
         Align2::CENTER_BOTTOM,
-        "OmniBook · Edición virtual",
-        FontId::proportional(10.5),
+        "OmniBook",
+        FontId::proportional(11.),
         bc.muted,
     );
 }
@@ -163,19 +168,27 @@ fn paint_visual_page_face(
             p.text(
                 content_rect.center(),
                 Align2::CENTER_CENTER,
-                format!("Renderizando página {}...", page_idx + 1),
+                format!("Cargando página {}…", page_idx + 1),
                 FontId::proportional(12.5),
                 bc.muted,
             );
         }
-        PageLoadStatus::Error(err) => {
-            let g = p.layout(
-                format!("No se pudo cargar la página {}: {err}", page_idx + 1),
-                FontId::proportional(12.0),
-                bc.muted,
-                content_rect.width(),
-            );
-            p.galley(content_rect.left_top(), g, bc.muted);
+        PageLoadStatus::Error(_) => {
+            let mut top = content_rect.top();
+            for text in [
+                super::feedback::page_error(page_idx),
+                "Reintentá desde Vista > Páginas.".to_string(),
+            ] {
+                let g = p.layout(
+                    text,
+                    FontId::proportional(14.),
+                    bc.muted,
+                    content_rect.width(),
+                );
+                let pos = Pos2::new(content_rect.left(), top);
+                top += g.size().y + 8.;
+                p.galley(pos, g, bc.muted);
+            }
         }
     }
     p.text(
@@ -199,18 +212,21 @@ fn paint_text_page_face(
     font_size: f32,
     search: &SearchState,
 ) {
-    let header_text = if page.chapter_title.trim().is_empty() {
+    let header_text = if page.chapter_title.trim().is_empty()
+        || page
+            .lines
+            .first()
+            .is_some_and(|l| l.kind == PageLineKind::ChapterTitle)
+    {
         book.display_title()
     } else {
         page.chapter_title.trim()
     };
-    p.text(
-        Pos2::new(rect.center().x, rect.top() + 12.0),
-        Align2::CENTER_TOP,
-        header_text,
-        FontId::proportional(10.5),
-        bc.muted,
+    let header = Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + 15.),
+        egui::vec2(rect.width() - 36., 22.),
     );
+    running_title(p, header, header_text, bc.muted);
     p.line_segment(
         [
             Pos2::new(rect.left() + 24.0, rect.top() + 27.0),
@@ -219,7 +235,7 @@ fn paint_text_page_face(
         Stroke::new(0.6_f32, bc.paper_edge),
     );
 
-    let line_h = (font_size * 1.38).max(15.0);
+    let line_h = line_height(font_size);
     let left_x = rect.left() + 24.0;
     let right_x = rect.right() - 24.0;
     let mut y = rect.top() + 34.0;
@@ -252,88 +268,57 @@ fn paint_text_page_face(
                 );
             }
         }
-        match line.kind {
-            PageLineKind::ChapterTitle => {
-                p.text(
-                    Pos2::new(left_x, y),
-                    Align2::LEFT_TOP,
-                    &line.text,
-                    FontId::proportional(font_size * 1.15),
-                    bc.accent,
-                );
-            }
-            PageLineKind::Heading(lvl) => {
-                let sz = if lvl <= 1 {
-                    font_size * 1.12
-                } else {
-                    font_size * 1.05
-                };
-                p.text(
-                    Pos2::new(left_x, y),
-                    Align2::LEFT_TOP,
-                    &line.text,
-                    FontId::proportional(sz),
-                    bc.ink,
-                );
-            }
-            PageLineKind::Body => {
-                p.text(
-                    Pos2::new(left_x, y),
-                    Align2::LEFT_TOP,
-                    &line.text,
-                    FontId::proportional(font_size),
-                    bc.ink,
-                );
-            }
+        let font = line_font(line.kind, font_size);
+        let (inset, ink) = match line.kind {
+            PageLineKind::ChapterTitle => (0., bc.accent),
             PageLineKind::Quote => {
                 p.line_segment(
                     [
-                        Pos2::new(left_x + 2.0, y + 2.0),
-                        Pos2::new(left_x + 2.0, y + line_h - 3.0),
+                        Pos2::new(left_x + 2., y + 2.),
+                        Pos2::new(left_x + 2., y + line_h - 3.),
                     ],
-                    Stroke::new(2.0_f32, bc.quote_bar),
+                    Stroke::new(2_f32, bc.quote_bar),
                 );
-                p.text(
-                    Pos2::new(left_x + 10.0, y),
-                    Align2::LEFT_TOP,
-                    &line.text,
-                    FontId::proportional(font_size * 0.96),
-                    bc.muted,
-                );
+                (10., bc.muted)
             }
             PageLineKind::Code => {
                 p.rect_filled(
-                    Rect::from_min_max(Pos2::new(left_x, y), Pos2::new(right_x, y + line_h - 1.0)),
-                    2.0,
+                    Rect::from_min_max(Pos2::new(left_x, y), Pos2::new(right_x, y + line_h - 1.)),
+                    2.,
                     bc.code_bg,
                 );
-                p.text(
-                    Pos2::new(left_x + 4.0, y + 1.0),
-                    Align2::LEFT_TOP,
-                    &line.text,
-                    FontId::monospace((font_size * 0.85).max(10.0)),
-                    bc.ink,
-                );
+                (4., bc.ink)
             }
             PageLineKind::ListItem => {
                 p.text(
-                    Pos2::new(left_x + 4.0, y),
+                    Pos2::new(left_x + 2., y),
                     Align2::LEFT_TOP,
-                    format!("• {}", line.text),
-                    FontId::proportional(font_size),
-                    bc.ink,
+                    "•",
+                    font.clone(),
+                    bc.accent,
                 );
+                (font_size + 6., bc.ink)
             }
             PageLineKind::Separator => {
                 p.line_segment(
                     [
-                        Pos2::new(left_x + 18.0, y + line_h * 0.5),
-                        Pos2::new(right_x - 18.0, y + line_h * 0.5),
+                        Pos2::new(left_x + 18., y + line_h * 0.5),
+                        Pos2::new(right_x - 18., y + line_h * 0.5),
                     ],
                     Stroke::new(0.8_f32, bc.paper_edge),
                 );
+                y += line_h;
+                continue;
             }
-        }
+            _ => (0., bc.ink),
+        };
+        p.text(
+            Pos2::new(left_x + inset, y),
+            Align2::LEFT_TOP,
+            &line.text,
+            font,
+            ink,
+        );
         y += line_h;
     }
 

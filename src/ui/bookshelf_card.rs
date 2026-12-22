@@ -4,9 +4,8 @@ use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Str
 
 use crate::library::{cover_cache_dir, ReaderTheme, RecentBook};
 use crate::ui::book_cover_art::{
-    book_binding_style, compute_book_3d_geometry, hover_sheen_alpha, lerp_pos,
-    paint_geometric_cover, paint_perspective_texture, paint_progress_ribbon, shade_color,
-    truncate_chars,
+    book_binding_style, compute_book_3d_geometry, hover_sheen_alpha, lerp_pos, paint_binding,
+    paint_perspective_texture, paint_progress_ribbon, shade_color, truncate_chars,
 };
 use crate::ui::bookshelf_3d::ShelfAction;
 use crate::ui::page_cache::PageTextureCache;
@@ -167,6 +166,7 @@ pub(crate) fn paint_3d_book_card(
         }
     }
 
+    let progress = book.progress_percent().filter(|pct| *pct < 100);
     let cover_tex = if ui.is_rect_visible(cell) {
         cache.get_or_reload_cover(ctx, &cover_cache_dir(), &book.path)
     } else {
@@ -179,7 +179,14 @@ pub(crate) fn paint_3d_book_card(
             .author
             .as_deref()
             .or(is_pending.then_some("Cargando..."));
-        paint_geometric_cover(p, geom.front, &book.title, author, style);
+        paint_binding(
+            p,
+            geom.front,
+            &book.title,
+            author,
+            style,
+            progress.is_some(),
+        );
     }
 
     paint_spine_crease_and_sheen(p, geom.front, geom.eased_hover);
@@ -191,10 +198,8 @@ pub(crate) fn paint_3d_book_card(
         ),
     ));
 
-    if let Some(pct) = book.progress_percent() {
-        if pct < 100 {
-            paint_progress_ribbon(p, geom.front, pct);
-        }
+    if let Some(pct) = progress {
+        paint_progress_ribbon(p, geom.front, pct);
     }
 
     if hovered {

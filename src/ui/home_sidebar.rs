@@ -122,6 +122,9 @@ pub fn render_home_sidebar(
                 *action = Some(ShelfAction::LoadFolder);
             }
 
+            if ui.available_height() < 122. {
+                return;
+            }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
                 ui.label(
@@ -182,7 +185,10 @@ pub fn paint_search_icon(ui: &mut Ui, color: Color32) {
 
 fn paint_nav_icon(ui: &mut Ui, section: HomeSection, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
-    let p = ui.painter();
+    draw_nav_icon(ui.painter(), rect, section, color);
+}
+
+pub(super) fn draw_nav_icon(p: &egui::Painter, rect: Rect, section: HomeSection, color: Color32) {
     let at = |x, y| rect.left_top() + Vec2::new(x, y);
     let stroke = Stroke::new(1.4_f32, color);
     match section {
@@ -290,7 +296,12 @@ pub(crate) fn brand_button(ui: &mut Ui, pal: ThemePalette) -> egui::Response {
         pal.text,
     );
 
-    let at = |x, y| rect.left_center() + Vec2::new(12. + x, y);
+    draw_emblem(p, rect.left_center(), pal);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub(super) fn draw_emblem(p: &egui::Painter, left: Pos2, pal: ThemePalette) {
+    let at = |x, y| left + Vec2::new(12. + x, y);
     let stroke = Stroke::new(1.5_f32, pal.text);
     p.add(Shape::closed_line(
         vec![
@@ -322,5 +333,4 @@ pub(crate) fn brand_button(ui: &mut Ui, pal: ThemePalette) -> egui::Response {
         pal.accent,
         Stroke::NONE,
     ));
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

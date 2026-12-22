@@ -126,11 +126,14 @@ pub(crate) fn handle_book_pointer(
             if let Some(pos) = resp.interact_pointer_pos() {
                 let rel_y = ((pos.y - book_rect.top()) / book_rect.height()).clamp(0.0, 1.0);
                 let prog = match dir {
-                    FlipDirection::Forward if !can_prev => {
+                    FlipDirection::Forward if !can_prev || book_rect.width() <= page_w + 1. => {
                         (desk_center_x + page_w * 0.5 - pos.x) / page_w.max(1.0)
                     }
                     FlipDirection::Forward => {
                         (desk_center_x + page_w - pos.x) / (page_w * 2.0).max(1.0)
+                    }
+                    FlipDirection::Backward if book_rect.width() <= page_w + 1. => {
+                        (pos.x - book_rect.left()) / page_w.max(1.)
                     }
                     FlipDirection::Backward => {
                         (pos.x - (desk_center_x - page_w)) / (page_w * 2.0).max(1.0)

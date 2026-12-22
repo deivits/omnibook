@@ -1,3 +1,4 @@
+use super::library_actions::Removal;
 use egui::Key;
 
 use crate::model::ViewMode;
@@ -24,7 +25,7 @@ impl OmniBookApp {
                         Ok(book) => self.apply_loaded_book(*book),
                         Err(err) => {
                             self.loading_book_name = None;
-                            self.status_error = Some(err.to_string());
+                            self.status_error = Some(super::feedback::opening_error(err));
                         }
                     }
                 }
@@ -48,7 +49,9 @@ impl OmniBookApp {
     pub(crate) fn poll_covers(&mut self, ctx: &egui::Context) {
         let mut updated = false;
         while let Some((path, res)) = self.cover_worker.try_recv() {
-            self.pending_covers.remove(&path);
+            if !self.pending_covers.remove(&path) {
+                continue;
+            }
             if let Ok(summary) = res {
                 let key = path.to_string_lossy().into_owned();
                 self.library.upsert_shelf_book(
@@ -129,6 +132,15 @@ impl OmniBookApp {
 
     pub(crate) fn toggle_current_bookmark(&mut self) {
         let Some(book) = &self.book else { return };
+        if let Some(bm) = self
+            .library
+            .bookmarks_for(&book.source_path)
+            .iter()
+            .find(|bm| bm.page_index == self.page_index && bm.chapter_index == self.chapter_index)
+        {
+            self.removal = Some(Removal::Bookmark(book.source_path.clone(), bm.clone()));
+            return;
+        }
         let is_visual = self.view_mode == ViewMode::VisualPages
             || (self.view_mode == ViewMode::VirtualBook
                 && VirtualBookState::uses_visual_spreads(book));
@@ -142,13 +154,22 @@ impl OmniBookApp {
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Capítulo {}", self.chapter_index + 1))
         };
-        self.library.toggle_bookmark(
+        let added = self.library.toggle_bookmark(
             &book.source_path,
             label,
             self.chapter_index,
             self.page_index,
         );
-        let _ = self.library.save_default();
+        if added {
+            self.save_study_change("Marcador guardado.");
+        }
+    }
+
+    fn save_study_change(&mut self, confirmation: &str) {
+        match self.library.save_default() {
+            Ok(()) => self.status_info = Some(confirmation.to_owned()),
+            Err(_) => self.report_storage_error(),
+        }
     }
 
     pub(crate) fn adjust_scale(&mut self, delta: f32) {
@@ -157,9 +178,10 @@ impl OmniBookApp {
                 self.library.font_size = (self.library.font_size + delta * 2.0).clamp(11.0, 34.0);
             }
             ViewMode::VisualPages => {
-                self.fit_width = false;
-                self.library.zoom = (self.library.zoom + delta * 0.15).clamp(0.5, 2.5);
-                self.page_cache.clear_pages();
+                use super::mobile_layout::{MAX_PINCH_ZOOM, MIN_PINCH_ZOOM};
+                self.fit_width = true;
+                self.library.zoom =
+                    (self.library.zoom + delta * 0.15).clamp(MIN_PINCH_ZOOM, MAX_PINCH_ZOOM);
             }
         }
         let _ = self.library.save_default();
@@ -169,6 +191,10 @@ impl OmniBookApp {
         self.sidebar_open = true;
         self.sidebar_tab = SidebarTab::Study;
         self.focus_mode = false;
+        if self.note_composer.open {
+            self.note_composer.focus_requested = true;
+            return;
+        }
         self.note_composer
             .open_new(self.chapter_index, self.page_index, block_index, quote);
     }
@@ -221,12 +247,16 @@ impl OmniBookApp {
                         },
                     );
                 }
-                let _ = self.library.save_default();
-                self.status_info = Some("Nota guardada.".to_owned());
+                self.save_study_change("Nota guardada.");
             }
             StudyAction::DeleteNote(id) => {
-                if self.library.remove_note(&path, id) {
-                    let _ = self.library.save_default();
+                if let Some(note) = self.library.notes_for(&path).iter().find(|n| n.id == id) {
+                    let text = if note.note.trim().is_empty() {
+                        &note.quote
+                    } else {
+                        &note.note
+                    };
+                    self.removal = Some(Removal::Note(path, id, text.clone()));
                 }
             }
             StudyAction::JumpLocation {
@@ -246,9 +276,11 @@ impl OmniBookApp {
                     }
                 }
             }
+            StudyAction::ToggleBookmark => self.toggle_current_bookmark(),
             StudyAction::RemoveBookmark(idx) => {
-                self.library.remove_bookmark(&path, idx);
-                let _ = self.library.save_default();
+                if let Some(bm) = self.library.bookmarks_for(&path).get(idx) {
+                    self.removal = Some(Removal::Bookmark(path, bm.clone()));
+                }
             }
             StudyAction::CopyMarkdown => {
                 ctx.copy_text(export_md(&self.library));
@@ -268,6 +300,9 @@ impl OmniBookApp {
     }
 
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.options_open || self.removal.is_some() {
+            return;
+        }
         let wants_kb = ctx.wants_keyboard_input();
         let (open, find, bm, note, zoom_in, zoom_out, prev, next, esc) = ctx.input(|i| {
             let ctrl = i.modifiers.ctrl || i.modifiers.mac_cmd;
@@ -306,6 +341,9 @@ impl OmniBookApp {
             }
             if find && self.book.is_some() {
                 self.focus_mode = false;
+                if self.last_viewport.is_compact() {
+                    self.sidebar_open = false;
+                }
                 self.search.open = true;
                 self.search.focus_requested = true;
             }
@@ -349,10 +387,15 @@ impl OmniBookApp {
         if esc {
             if self.focus_mode {
                 self.focus_mode = false;
+            } else if self.sidebar_open
+                && self.last_viewport.is_compact()
+                && self.screen == AppScreen::Reader
+            {
+                self.sidebar_open = false;
             } else if self.search.open {
-                self.search.open = false;
+                self.search.dismiss();
             } else if self.screen == AppScreen::Reader {
-                self.screen = AppScreen::Home;
+                self.return_to_library();
             }
         }
     }

@@ -1,16 +1,17 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use egui::{Align2, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
 
 use crate::library::{LibraryState, ReaderTheme, RecentBook};
-use crate::study::NoteColor;
+use crate::study::{fold_for_search, NoteColor};
 use crate::ui::bookshelf_card::{paint_3d_book_card, paint_shelf_plank, shelf_colors, ShelfColors};
 use crate::ui::home_sections::{
     render_bookmarks_view, render_collections_strip, render_collections_view, render_notes_view,
     render_settings_view, render_stats_view,
 };
 use crate::ui::home_sidebar::{paint_diamond_rule, paint_search_icon, HomeSection};
+use crate::ui::mobile_layout::{home_content_max_width, shelf_columns, ViewportClass};
 use crate::ui::page_cache::PageTextureCache;
 use crate::ui::theme::{serif_font, theme_label, ThemePalette, ALL_THEMES};
 
@@ -23,6 +24,7 @@ pub enum ShelfAction {
         path: PathBuf,
         chapter_index: usize,
         page_index: usize,
+        block_index: Option<usize>,
     },
     RemoveBook(PathBuf),
     ThemeChanged(ReaderTheme),
@@ -47,68 +49,148 @@ pub fn render_bookshelf_home(
 ) -> Option<ShelfAction> {
     let mut action = None;
     let sc = shelf_colors(library.theme);
+    let compact = ViewportClass::from_screen(ctx).is_compact();
 
     ScrollArea::vertical()
+        .id_salt((
+            "home_section",
+            *state.section as u8,
+            state.active_collection.as_deref(),
+        ))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let max_w = 1040.0_f32.min(ui.available_width() - 36.0).max(360.0);
+            let max_w = home_content_max_width(ui.available_width());
             ui.vertical_centered(|ui| {
                 ui.set_max_width(max_w);
-                ui.add_space(14.0);
-                render_top_search_bar(ui, pal, library.theme, state.filter, &mut action);
-                ui.add_space(18.0);
-
-                match *state.section {
-                    HomeSection::Library => {
-                        render_library_canvas(
-                            ui,
-                            ctx,
-                            cache,
-                            pal,
-                            &sc,
-                            library,
-                            state.filter,
-                            state.active_collection,
-                            state.section,
-                            state.pending_covers,
-                            &mut action,
-                        );
+                ui.vertical(|ui| {
+                    ui.set_width(max_w);
+                    if compact {
+                        super::controls::touch_spacing(ui);
+                        ui.add_space(6.);
+                        if *state.section == HomeSection::Library {
+                            action =
+                                super::library_mobile::library_view(ui, pal, cache, library, state);
+                            ui.add_space(22.);
+                            return;
+                        }
+                    } else {
+                        ui.add_space(14.);
                     }
-                    HomeSection::Collections => {
-                        render_collections_view(
-                            ui,
-                            pal,
-                            library,
-                            state.active_collection,
-                            state.section,
-                        );
-                    }
-                    HomeSection::Bookmarks => {
-                        render_bookmarks_view(ui, pal, library, &mut action);
-                    }
-                    HomeSection::Notes => {
-                        render_notes_view(ui, pal, library, state.notes_filter, &mut action);
-                    }
-                    HomeSection::Stats => {
-                        render_stats_view(ui, pal, library);
-                    }
-                    HomeSection::Settings => {
-                        if render_settings_view(
-                            ui,
-                            pal,
-                            &mut library.theme,
-                            &mut library.font_size,
-                            &mut action,
-                        ) {
-                            action = Some(ShelfAction::SettingsChanged);
+                    let here = *state.section;
+                    match *state.section {
+                        HomeSection::Library => {
+                            if !library.recent.is_empty() {
+                                render_top_search_bar(
+                                    ui,
+                                    pal,
+                                    library.theme,
+                                    state.filter,
+                                    &mut action,
+                                );
+                                ui.add_space(18.);
+                            }
+                            render_library_canvas(
+                                ui,
+                                ctx,
+                                cache,
+                                pal,
+                                &sc,
+                                library,
+                                state.filter,
+                                state.active_collection,
+                                state.section,
+                                state.pending_covers,
+                                &mut action,
+                            );
+                        }
+                        HomeSection::Collections => {
+                            render_collections_view(
+                                ui,
+                                pal,
+                                library,
+                                state.active_collection,
+                                state.section,
+                            );
+                            if *state.section == HomeSection::Library {
+                                state.filter.clear();
+                            }
+                        }
+                        HomeSection::Bookmarks => {
+                            render_bookmarks_view(ui, pal, library, &mut action);
+                        }
+                        HomeSection::Notes => {
+                            render_notes_view(ui, pal, library, state.notes_filter, &mut action);
+                        }
+                        HomeSection::Stats if compact => {
+                            super::home_settings::compact::stats(ui, pal, library, state.section)
+                        }
+                        HomeSection::Stats => render_stats_view(ui, pal, library),
+                        HomeSection::Settings if compact => {
+                            if super::home_settings::compact::preferences(
+                                ui,
+                                pal,
+                                library,
+                                state.section,
+                            ) {
+                                action = Some(ShelfAction::SettingsChanged);
+                            }
+                        }
+                        HomeSection::Settings => {
+                            if render_settings_view(
+                                ui,
+                                pal,
+                                &mut library.theme,
+                                &mut library.font_size,
+                                &mut action,
+                            ) {
+                                action = Some(ShelfAction::SettingsChanged);
+                            }
                         }
                     }
-                }
-                ui.add_space(28.0);
+                    let empty = match here {
+                        HomeSection::Collections => library.recent.is_empty(),
+                        HomeSection::Bookmarks => {
+                            library.recent.iter().all(|b| b.bookmarks.is_empty())
+                        }
+                        HomeSection::Notes => library.recent.iter().all(|b| b.notes.is_empty()),
+                        _ => false,
+                    };
+                    if empty
+                        && ui
+                            .add(super::controls::primary("Ir a la biblioteca", pal))
+                            .clicked()
+                    {
+                        *state.section = HomeSection::Library;
+                        *state.active_collection = None;
+                        state.filter.clear();
+                    }
+                    ui.add_space(28.);
+                });
             });
         });
 
     action
+}
+
+pub(super) fn matching_books<'a>(
+    library: &'a LibraryState,
+    filter: &str,
+    collection: Option<&str>,
+) -> Vec<&'a RecentBook> {
+    let needle = fold_for_search(filter.trim());
+    let has = |text: &str| fold_for_search(text).contains(&needle);
+    library
+        .recent
+        .iter()
+        .filter(|b| {
+            collection.is_none_or(|c| b.collection_name() == c)
+                && (needle.is_empty()
+                    || has(&b.title)
+                    || has(&b.format_ext)
+                    || b.author.as_deref().is_some_and(has)
+                    || has(&b.collection_name()))
+        })
+        .collect()
 }
 
 fn render_top_search_bar(
@@ -119,8 +201,8 @@ fn render_top_search_bar(
     action: &mut Option<ShelfAction>,
 ) {
     ui.horizontal(|ui| {
-        let search_w = (ui.available_width() - 180.0).clamp(180.0, 460.0);
-        ui.add_space(((ui.available_width() - search_w - 140.0) * 0.5).max(0.0));
+        let search_w = (ui.available_width() - 132.0).clamp(120.0, 460.0);
+        ui.add_space(((ui.available_width() - search_w - 124.0) * 0.5).max(0.0));
         egui::Frame::new()
             .fill(pal.surface)
             .stroke(Stroke::new(1.0_f32, pal.border))
@@ -132,7 +214,7 @@ fn render_top_search_bar(
                     ui.add(
                         egui::TextEdit::singleline(filter)
                             .frame(false)
-                            .desired_width((search_w - 42.0).max(120.0))
+                            .desired_width((search_w - 80.).max(100.))
                             .hint_text("Buscar en tu biblioteca..."),
                     );
                     if !filter.is_empty()
@@ -172,12 +254,17 @@ fn render_library_canvas(
     pal: ThemePalette,
     sc: &ShelfColors,
     library: &LibraryState,
-    filter: &str,
+    filter: &mut String,
     active_collection: &mut Option<String>,
     section: &mut HomeSection,
     pending_covers: &HashSet<PathBuf>,
     action: &mut Option<ShelfAction>,
 ) {
+    if library.recent.is_empty() {
+        *action = super::home_sections::empty_shelf(ui, pal);
+        return;
+    }
+
     ui.vertical_centered(|ui| {
         ui.label(
             RichText::new("OmniBook")
@@ -209,44 +296,14 @@ fn render_library_canvas(
         ui.add_space(8.0);
     }
 
-    if library.recent.is_empty() {
-        render_empty_shelf(ui, pal, sc, action);
-        return;
-    }
-
-    let needle = filter.trim().to_lowercase();
-    let visible: Vec<&RecentBook> = library
-        .recent
-        .iter()
-        .filter(|b| {
-            let col_ok = active_collection
-                .as_deref()
-                .is_none_or(|c| b.collection_name() == c);
-            let txt_ok = needle.is_empty()
-                || b.title.to_lowercase().contains(&needle)
-                || b.format_ext.to_lowercase().contains(&needle)
-                || b.collection_name().to_lowercase().contains(&needle)
-                || b.author
-                    .as_deref()
-                    .is_some_and(|a| a.to_lowercase().contains(&needle));
-            col_ok && txt_ok
-        })
-        .collect();
+    let visible = matching_books(library, filter, active_collection.as_deref());
 
     if visible.is_empty() {
-        ui.add_space(28.0);
-        ui.label(
-            RichText::new("Ningún libro coincide con el filtro actual.")
-                .size(15.0)
-                .color(pal.muted),
-        );
-        ui.add_space(28.0);
+        super::home_sections::no_results(ui, pal, library, filter, active_collection);
         return;
     }
 
-    let cols = ((ui.available_width() - 24.0) / 196.0)
-        .floor()
-        .clamp(2.0, 5.0) as usize;
+    let cols = shelf_columns(ui.available_width());
 
     let (reading, unread): (Vec<&RecentBook>, Vec<&RecentBook>) = visible
         .into_iter()
@@ -286,7 +343,7 @@ fn render_library_canvas(
         );
     }
 
-    if active_collection.is_none() && needle.is_empty() {
+    if active_collection.is_none() && filter.trim().is_empty() {
         ui.add_space(10.0);
         render_collections_strip(ui, pal, library, active_collection, section);
     }
@@ -368,80 +425,5 @@ fn render_shelf_row(
             pending_covers.contains(Path::new(&book.path)),
             action,
         );
-    }
-}
-
-fn render_empty_shelf(
-    ui: &mut Ui,
-    pal: ThemePalette,
-    sc: &ShelfColors,
-    action: &mut Option<ShelfAction>,
-) {
-    let shelf_w = ui.available_width().min(680.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(shelf_w, 260.0), Sense::hover());
-    paint_shelf_plank(
-        ui.painter(),
-        rect.left(),
-        rect.right(),
-        rect.top() + 206.0,
-        sc,
-    );
-
-    let card_rect = Rect::from_min_size(
-        Pos2::new(rect.center().x - 68.0, rect.top() + 14.0),
-        Vec2::new(136.0, 198.0),
-    );
-    let resp = ui.allocate_rect(card_rect, Sense::click());
-    let fill = if resp.hovered() {
-        pal.accent_soft
-    } else {
-        pal.surface
-    };
-    let p = ui.painter();
-    let tl = card_rect.left_top();
-    let tr = Pos2::new(card_rect.right(), card_rect.top() + 6.0);
-    let br = Pos2::new(card_rect.right(), card_rect.bottom() - 6.0);
-    let bl = card_rect.left_bottom();
-    let spine_tl = tl + Vec2::new(-16.0, 4.0);
-    let spine_bl = bl + Vec2::new(-16.0, -3.0);
-    p.add(Shape::convex_polygon(
-        vec![spine_tl, tl, bl, spine_bl],
-        pal.panel_bg,
-        Stroke::NONE,
-    ));
-    p.add(Shape::convex_polygon(
-        vec![tl, tr, br, bl],
-        fill,
-        Stroke::NONE,
-    ));
-    for edge in [
-        [tl, tr],
-        [tr, br],
-        [br, bl],
-        [bl, tl],
-        [spine_tl, tl],
-        [spine_bl, bl],
-        [spine_tl, spine_bl],
-    ] {
-        p.add(Shape::dashed_line(
-            &edge,
-            Stroke::new(1.4_f32, pal.accent),
-            6.0,
-            4.0,
-        ));
-    }
-    p.text(
-        card_rect.center(),
-        Align2::CENTER_CENTER,
-        "+ Cargar tu\nprimer libro",
-        FontId::proportional(14.0),
-        pal.accent,
-    );
-    if resp.clicked() {
-        *action = Some(ShelfAction::LoadBooks);
-    }
-    ui.add_space(10.0);
-    if ui.button("+ Importar una carpeta completa").clicked() {
-        *action = Some(ShelfAction::LoadFolder);
     }
 }

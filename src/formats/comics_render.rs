@@ -81,6 +81,9 @@ pub fn render_visual_page(source: &VisualPageSource, dpi: u16) -> Result<PageIma
 
 fn render_pdf_page(path: &Path, page_number: usize, dpi: u16) -> Result<PageImage, BookError> {
     if !find_tool("pdftoppm") {
+        if crate::android_bridge::is_available() {
+            return crate::android_bridge::render_pdf_page(path, page_number, dpi);
+        }
         return Err(BookError::MissingExternalTool {
             format: "PDF",
             tool: "pdftoppm",

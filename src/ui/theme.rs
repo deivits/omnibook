@@ -14,6 +14,8 @@ pub fn install_editorial_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
         "/usr/share/fonts/liberation/LiberationSerif-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+        "/system/fonts/NotoSerif-Regular.ttf",
+        "/system/fonts/DroidSerif-Regular.ttf",
     ];
     let mut serif_order = Vec::new();
     for path in candidates {
@@ -268,23 +270,26 @@ pub fn apply_theme(ctx: &egui::Context, theme: ReaderTheme) {
     visuals.selection.bg_fill = pal.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0_f32, pal.accent);
 
-    let r = CornerRadius::same(7);
+    let r = CornerRadius::same(10);
     visuals.widgets.noninteractive.bg_fill = pal.panel_bg;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.noninteractive.corner_radius = r;
 
     visuals.widgets.inactive.bg_fill = pal.surface;
+    visuals.widgets.inactive.weak_bg_fill = pal.surface;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.inactive.corner_radius = r;
 
     visuals.widgets.hovered.bg_fill = pal.accent_soft;
+    visuals.widgets.hovered.weak_bg_fill = pal.accent_soft;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.hovered.corner_radius = r;
 
     visuals.widgets.active.bg_fill = pal.accent_soft;
+    visuals.widgets.active.weak_bg_fill = pal.accent_soft;
     visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, pal.accent);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, pal.text);
     visuals.widgets.active.corner_radius = r;

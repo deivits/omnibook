@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
-use egui::{Key, RichText, ScrollArea, Stroke};
+use egui::{RichText, Stroke};
 
-use crate::model::{Book, BookFormat, SearchHit, ViewMode};
-use crate::ui::home_sidebar::{brand_button, HomeSection, BRAND_HEIGHT};
-use crate::ui::theme::{theme_label, ThemePalette};
+use crate::model::{Book, SearchHit, ViewMode};
+use crate::ui::home_sidebar::{brand_button, BRAND_HEIGHT};
+use crate::ui::theme::ThemePalette;
 use crate::ui::virtual_book::VirtualBookState;
 use crate::ui::{AppScreen, OmniBookApp};
 
@@ -67,115 +67,42 @@ impl SearchState {
         self.last_searched.clear();
         self.show_results_list = false;
     }
-
-    fn render_bar(
-        &mut self,
-        ui: &mut egui::Ui,
-        pal: ThemePalette,
-        book: &Book,
-    ) -> Option<SearchHit> {
-        let mut jumped = None;
-        ui.separator();
-        ui.horizontal(|ui| {
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .desired_width(240.0)
-                    .hint_text("Buscar (sin importar tildes)..."),
-            );
-            if self.focus_requested {
-                resp.request_focus();
-                self.focus_requested = false;
-            }
-            self.update_for_book(book);
-
-            let is_pdf_indexing = book.format == BookFormat::Pdf && book.chapters.is_empty();
-            let count_label = if is_pdf_indexing {
-                "Indexando texto del PDF...".to_owned()
-            } else if self.hits.is_empty() {
-                "0 resultados".to_owned()
-            } else {
-                format!("{} / {}", self.active_idx + 1, self.hits.len())
-            };
-            ui.label(RichText::new(count_label).color(pal.muted));
-
-            if ui
-                .button("↑")
-                .on_hover_text("Anterior (Shift+Enter)")
-                .clicked()
-            {
-                jumped = self.step(-1).cloned();
-            }
-            let enter = resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let shift = ui.input(|i| i.modifiers.shift);
-            if ui.button("↓").on_hover_text("Siguiente (Enter)").clicked() || (enter && !shift) {
-                jumped = self.step(1).cloned();
-            } else if enter && shift {
-                jumped = self.step(-1).cloned();
-            }
-            if !self.hits.is_empty()
-                && ui
-                    .selectable_label(self.show_results_list, "Resultados")
-                    .clicked()
-            {
-                self.show_results_list = !self.show_results_list;
-            }
-            if ui.button("Cerrar").clicked() {
-                self.open = false;
-            }
-        });
-
-        if self.show_results_list && !self.hits.is_empty() {
-            ui.add_space(4.0);
-            ScrollArea::vertical()
-                .id_salt("search_results_preview")
-                .max_height(132.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for (idx, hit) in self.hits.iter().take(60).enumerate() {
-                        let selected = idx == self.active_idx;
-                        let loc = match hit.page_index {
-                            Some(pg) => format!("Pág. {}", pg + 1),
-                            None => format!("Cap. {}", hit.chapter_index + 1),
-                        };
-                        let label = format!("{loc} · {}", hit.snippet);
-                        if ui.selectable_label(selected, label).clicked() {
-                            self.active_idx = idx;
-                            jumped = Some(hit.clone());
-                        }
-                    }
-                    if self.hits.len() > 60 {
-                        ui.label(
-                            RichText::new(format!(
-                                "… y {} resultados más (usa ↑ / ↓)",
-                                self.hits.len() - 60
-                            ))
-                            .size(11.0)
-                            .color(pal.muted),
-                        );
-                    }
-                });
-        }
-        jumped
-    }
 }
 
 impl OmniBookApp {
     pub(crate) fn render_toolbar(&mut self, ctx: &egui::Context, pal: ThemePalette) {
+        let top_m = self.safe_insets.top_margin_i8(8);
+        let side_m = if self.last_viewport.is_compact() {
+            8
+        } else {
+            15
+        };
         egui::TopBottomPanel::top("omnibook_toolbar")
             .frame(
                 egui::Frame::side_top_panel(&ctx.style())
                     .fill(pal.panel_bg)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(egui::Margin::symmetric(15, 8)),
+                    .inner_margin(egui::Margin {
+                        left: side_m,
+                        right: side_m,
+                        top: top_m,
+                        bottom: 8,
+                    }),
             )
             .show(ctx, |ui| {
+                if self.search.open {
+                    ui.set_max_height(ctx.screen_rect().height() * 0.72);
+                }
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), BRAND_HEIGHT),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| self.reader_row(ui, pal),
                 );
 
-                if self.screen == AppScreen::Reader && self.search.open {
+                if self.screen == AppScreen::Reader
+                    && self.search.open
+                    && !(self.last_viewport.is_compact() && self.sidebar_open)
+                {
                     let hit = self
                         .book
                         .as_ref()
@@ -188,26 +115,49 @@ impl OmniBookApp {
     }
 
     fn reader_row(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
+        let compact = self.last_viewport.is_compact();
+        if compact {
+            super::controls::touch_spacing(ui);
+            if self.book.is_none() {
+                if ui.button("Volver a la biblioteca").clicked() {
+                    self.return_to_library();
+                }
+                return;
+            }
+            if self.sidebar_open {
+                if ui.button("Volver al libro").clicked() {
+                    self.sidebar_open = false;
+                }
+                return;
+            }
+        }
         let center = ui.available_rect_before_wrap().center().x;
-        ui.spacing_mut().item_spacing.x = 6.;
-        ui.spacing_mut().button_padding = egui::vec2(10., 5.);
+        ui.spacing_mut().item_spacing.x = if compact { 3. } else { 6. };
+        ui.spacing_mut().button_padding = if compact {
+            egui::vec2(6., 4.)
+        } else {
+            egui::vec2(10., 5.)
+        };
         ui.visuals_mut().widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
         ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
-        if brand_button(ui, pal)
-            .on_hover_text("Volver a la biblioteca (Esc)")
-            .clicked()
-        {
-            self.home_section = HomeSection::Library;
-            self.active_collection = None;
-            self.screen = AppScreen::Home;
+        let (back_clicked, toc_clicked) = if compact {
+            crate::ui::mobile_layout::render_compact_reader_nav(ui, pal)
+        } else {
+            let back = brand_button(ui, pal)
+                .on_hover_text("Volver a la biblioteca (Esc)")
+                .clicked();
+            ui.add_space(6.);
+            let toc = ui
+                .selectable_label(self.sidebar_open, "☰")
+                .on_hover_text("Contenido, estudio y libros recientes")
+                .clicked();
+            (back, toc)
+        };
+        if back_clicked {
+            self.return_to_library();
             return;
         }
-        ui.add_space(6.);
-        if ui
-            .selectable_label(self.sidebar_open, "☰")
-            .on_hover_text("Contenido, estudio y libros recientes")
-            .clicked()
-        {
+        if toc_clicked && self.book.is_some() {
             self.sidebar_open = !self.sidebar_open;
         }
         let Some(book) = &self.book else { return };
@@ -215,11 +165,13 @@ impl OmniBookApp {
             self.library
                 .has_bookmark(&book.source_path, self.chapter_index, self.page_index);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let focus_lbl = if compact { "Foco" } else { "Foco   F11" };
             if ui
                 .add(
-                    egui::Button::new(RichText::new("Foco   F11").strong().color(pal.text))
+                    egui::Button::new(RichText::new(focus_lbl).strong().color(pal.text))
                         .fill(pal.accent_soft)
                         .stroke(Stroke::NONE)
+                        .min_size(egui::vec2(48., ui.spacing().interact_size.y))
                         .corner_radius(14.),
                 )
                 .on_hover_text("Solo el libro · Salir con F11 o Esc")
@@ -228,31 +180,24 @@ impl OmniBookApp {
                 self.focus_mode = true;
                 ui.ctx().request_repaint();
             }
-            if ui
-                .selectable_label(self.search.open, "Buscar")
-                .on_hover_text("Buscar en el libro (Ctrl+F)")
-                .clicked()
-            {
-                self.search.open = !self.search.open;
-                self.search.focus_requested = self.search.open;
+            if !compact {
+                let act = crate::ui::mobile_layout::render_desktop_reader_actions(
+                    ui,
+                    self.search.open,
+                    bookmarked,
+                );
+                self.apply_reader_menu_action(act);
             }
-            if ui
-                .button("Notas")
-                .on_hover_text("Nueva nota de estudio (Ctrl+N)")
-                .clicked()
-            {
-                self.open_note_composer(None, String::new());
+            if compact {
+                if ui
+                    .add_sized([48., 48.], egui::Button::new("Vista"))
+                    .clicked()
+                {
+                    self.options_open = true;
+                }
+            } else {
+                ui.menu_button("Vista", |ui| self.desktop_options(ui));
             }
-            let star = if bookmarked { "★" } else { "☆" };
-            if ui
-                .selectable_label(bookmarked, RichText::new(star).size(19.))
-                .on_hover_text("Marcador (Ctrl+B)")
-                .clicked()
-            {
-                self.toggle_current_bookmark();
-            }
-            ui.separator();
-            ui.menu_button("Vista", |ui| self.reading_options(ui));
 
             let mut slot = ui.available_rect_before_wrap();
             let half = (center - slot.left()).min(slot.right() - center);
@@ -271,64 +216,23 @@ impl OmniBookApp {
         });
     }
 
-    fn reading_options(&mut self, ui: &mut egui::Ui) {
-        if let Some((has_chapters, has_visual_pages, uses_visual_spreads)) =
-            self.book.as_ref().map(|b| {
-                (
-                    !b.chapters.is_empty(),
-                    !b.visual_pages.is_empty(),
-                    VirtualBookState::uses_visual_spreads(b),
-                )
-            })
-        {
-            let prev_mode = self.view_mode;
-            ui.selectable_value(&mut self.view_mode, ViewMode::VirtualBook, "Libro 3D");
-            if has_chapters {
-                ui.selectable_value(&mut self.view_mode, ViewMode::ReflowText, "Texto");
-            }
-            if has_visual_pages {
-                ui.selectable_value(&mut self.view_mode, ViewMode::VisualPages, "Páginas");
-            }
-            if prev_mode != self.view_mode && self.view_mode == ViewMode::VirtualBook {
-                if uses_visual_spreads {
-                    self.virtual_book.sync_to_page(self.page_index);
+    pub(super) fn apply_reader_menu_action(
+        &mut self,
+        act: Option<crate::ui::mobile_layout::CompactMenuAction>,
+    ) {
+        use crate::ui::mobile_layout::CompactMenuAction as A;
+        match act {
+            Some(A::ToggleBookmark) => self.toggle_current_bookmark(),
+            Some(A::ToggleSearch) => {
+                if self.search.open {
+                    self.search.dismiss();
                 } else {
-                    self.virtual_book.sync_to_chapter(self.chapter_index);
+                    self.search.open = true;
+                    self.search.focus_requested = true;
                 }
             }
-        }
-
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("Tema");
-            self.render_theme_combo(ui);
-        });
-        ui.horizontal(|ui| {
-            if ui.button("A−").clicked() {
-                self.adjust_scale(-1.0);
-            }
-            if ui.button("A+").clicked() {
-                self.adjust_scale(1.0);
-            }
-            if self.view_mode == ViewMode::VisualPages
-                && ui.selectable_label(self.fit_width, "Ajustar").clicked()
-            {
-                self.fit_width = !self.fit_width;
-            }
-        });
-    }
-
-    fn render_theme_combo(&mut self, ui: &mut egui::Ui) {
-        let prev_theme = self.library.theme;
-        egui::ComboBox::from_id_salt("theme_select")
-            .selected_text(theme_label(self.library.theme))
-            .show_ui(ui, |ui| {
-                for t in crate::ui::theme::ALL_THEMES {
-                    ui.selectable_value(&mut self.library.theme, t, theme_label(t));
-                }
-            });
-        if self.library.theme != prev_theme {
-            let _ = self.library.save_default();
+            Some(A::NewNote) => self.open_note_composer(None, String::new()),
+            None => {}
         }
     }
 
@@ -373,57 +277,6 @@ impl OmniBookApp {
                 self.scroll_to_block = Some(hit.block_index);
                 self.sync_position();
             }
-        }
-    }
-
-    pub(crate) fn render_banners(&mut self, ui: &mut egui::Ui, pal: ThemePalette) {
-        if let Some(err) = self.status_error.clone() {
-            egui::Frame::new()
-                .fill(pal.error_bg)
-                .stroke(Stroke::new(1.0_f32, pal.error_fg))
-                .corner_radius(5.0)
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(err).color(pal.error_fg).strong());
-                        if ui.button("Cerrar").clicked() {
-                            self.status_error = None;
-                        }
-                    });
-                });
-            ui.add_space(6.0);
-        }
-        if let Some(info) = self.status_info.clone() {
-            egui::Frame::new()
-                .fill(pal.accent_soft)
-                .stroke(Stroke::new(1.0_f32, pal.accent))
-                .corner_radius(5.0)
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(info).color(pal.text));
-                        if ui.button("Cerrar").clicked() {
-                            self.status_info = None;
-                        }
-                    });
-                });
-            ui.add_space(6.0);
-        }
-        if !self.status_warnings.is_empty() {
-            egui::Frame::new()
-                .fill(pal.panel_bg)
-                .stroke(Stroke::new(1.0_f32, pal.border))
-                .corner_radius(5.0)
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(self.status_warnings.join(" · ")).color(pal.muted));
-                        if ui.button("Ocultar").clicked() {
-                            self.status_warnings.clear();
-                        }
-                    });
-                });
-            ui.add_space(6.0);
         }
     }
 }

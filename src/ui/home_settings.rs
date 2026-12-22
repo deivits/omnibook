@@ -1,3 +1,5 @@
+pub(super) mod compact;
+
 use egui::{Align2, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
 use crate::formats::external_tool_status;
@@ -75,6 +77,12 @@ pub fn render_stats_view(ui: &mut Ui, pal: ThemePalette, library: &LibraryState)
     });
 }
 
+fn reading_sample(size: f32, pal: ThemePalette) -> RichText {
+    RichText::new("Un capítulo más.")
+        .font(serif_font(size))
+        .color(pal.text)
+}
+
 pub fn render_settings_view(
     ui: &mut Ui,
     pal: ThemePalette,
@@ -87,12 +95,12 @@ pub fn render_settings_view(
         ui,
         pal,
         "Configuración",
-        "Personaliza el ambiente de lectura y revisa el motor.",
+        "Elegí la apariencia del lector y consultá los formatos disponibles.",
     );
 
     ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
         ui.label(
-            RichText::new("Ambiente visual")
+            RichText::new("Tema de lectura")
                 .font(serif_font(16.0))
                 .color(pal.text),
         );
@@ -106,14 +114,12 @@ pub fn render_settings_view(
             }
         });
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Tamaño de letra base:").color(pal.text));
-            if ui
-                .add(egui::Slider::new(font_size, 11.0..=32.0).suffix(" pt"))
-                .changed()
-            {
-                changed = true;
-            }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Tamaño de letra").color(pal.text));
+            let control = egui::Slider::new(font_size, 11.0..=34.0).suffix(" pt");
+            changed |= super::controls::slider(ui, pal, control).changed();
+            ui.add_space(8.);
+            ui.add(egui::Label::new(reading_sample(*font_size, pal)).extend());
         });
         ui.add_space(14.0);
         ui.horizontal(|ui| {

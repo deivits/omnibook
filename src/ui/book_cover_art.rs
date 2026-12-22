@@ -185,6 +185,17 @@ pub fn paint_geometric_cover(
     author: Option<&str>,
     style: BookBindingStyle,
 ) {
+    paint_binding(p, front, title, author, style, false);
+}
+
+pub(super) fn paint_binding(
+    p: &Painter,
+    front: [Pos2; 4],
+    title: &str,
+    author: Option<&str>,
+    style: BookBindingStyle,
+    ribbon: bool,
+) {
     p.add(Shape::convex_polygon(
         front.to_vec(),
         style.cover_bg,
@@ -196,15 +207,17 @@ pub fn paint_geometric_cover(
     if width < height * 0.16 {
         return;
     }
-    let title_pos = lerp_quad(front, 0.09, 0.085);
+    let title_top = if ribbon { 0.19 } else { 0.085 };
+    let title_pos = lerp_quad(front, 0.09, title_top);
+    let title_height = if ribbon { 0.22 } else { 0.29 };
     let wrap = width * 0.82;
     let mut size = 18. * scale;
     let title_g = loop {
         let mut job =
             egui::text::LayoutJob::simple(title.to_owned(), serif_font(size), style.ink, wrap);
-        job.wrap.max_rows = 4;
+        job.wrap.max_rows = if ribbon { 3 } else { 4 };
         let g = p.layout_job(job);
-        if (!g.elided && g.size().y <= height * 0.29) || size <= 10. * scale {
+        if (!g.elided && g.size().y <= height * title_height) || size <= 10. * scale {
             break g;
         }
         size *= 0.90;

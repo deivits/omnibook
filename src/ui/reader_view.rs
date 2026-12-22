@@ -1,10 +1,13 @@
+mod visual;
+
 use egui::{Align, Color32, FontId, RichText, ScrollArea, Stroke, Ui};
 
 use crate::library::ReaderTheme;
 use crate::model::{Block, Book, ViewMode};
 use crate::study::{NoteColor, StudyNote};
-use crate::ui::page_cache::{PageLoadStatus, PageTextureCache};
-use crate::ui::theme::{note_color_visuals, ThemePalette};
+use crate::ui::page_cache::PageTextureCache;
+use crate::ui::reader_controls::{chapter_navigation, tapped_to_exit};
+use crate::ui::theme::{note_color_visuals, serif_font, ThemePalette};
 use crate::ui::toolbar::SearchState;
 use crate::ui::virtual_book::{render_virtual_book, VirtualBookAction, VirtualBookState};
 
@@ -12,6 +15,8 @@ use crate::ui::virtual_book::{render_virtual_book, VirtualBookAction, VirtualBoo
 pub enum ReaderAction {
     GoChapter(usize),
     GoPage(usize),
+    SetZoom(f32),
+    ToggleFocus,
     SwitchToReflow,
     AnnotateBlock {
         chapter_index: usize,
@@ -47,28 +52,29 @@ pub fn render_reader_view(
     params: ReaderViewParams<'_>,
 ) -> Option<ReaderAction> {
     let Some(book) = params.book else {
-        ui.centered_and_justified(|ui| match params.loading_book_name {
-            Some(name) => {
-                ui.vertical_centered(|ui| {
-                    ui.spinner();
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format!("Abriendo {name}..."))
-                            .size(15.0)
-                            .color(params.pal.muted),
-                    );
-                });
-            }
-            None => {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.24).min(132.));
+            ui.set_max_width((ui.available_width() - 28.).clamp(144., 480.));
+            if let Some(name) = params.loading_book_name {
+                ui.add(egui::Spinner::new().size(30.).color(params.pal.accent));
+                ui.add_space(10.);
+                ui.label(
+                    RichText::new("Abriendo el libro…")
+                        .font(serif_font(21.))
+                        .color(params.pal.text),
+                );
+                ui.label(RichText::new(name).size(14.).color(params.pal.muted));
+            } else {
                 ui.label(RichText::new("Ningún libro abierto.").color(params.pal.muted));
             }
         });
         return None;
     };
 
-    match params.view_mode {
+    let exit = tapped_to_exit(ctx, params.focus_mode);
+    let action = match params.view_mode {
         ViewMode::ReflowText => render_reflow(ui, ctx, cache, book, params),
-        ViewMode::VisualPages => render_visual(ui, cache, book, params),
+        ViewMode::VisualPages => visual::render_visual(ui, cache, book, params),
         ViewMode::VirtualBook => render_virtual_book(
             ui,
             ctx,
@@ -82,6 +88,11 @@ pub fn render_reader_view(
             params.focus_mode,
         )
         .map(ReaderAction::VirtualBook),
+    };
+    if exit {
+        Some(ReaderAction::ToggleFocus)
+    } else {
+        action
     }
 }
 
@@ -109,101 +120,99 @@ fn render_reflow(
     let active_hit = params.search.active_hit();
     let mut action = None;
 
-    let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
+    let mut scroll = ScrollArea::vertical()
+        .id_salt(("reflow", &book.source_path, ch_idx))
+        .auto_shrink([false, false]);
     if *params.scroll_to_top {
         scroll = scroll.vertical_scroll_offset(0.0);
         *params.scroll_to_top = false;
     }
 
     scroll.show(ui, |ui| {
-        let col_w = 740.0_f32.min(ui.available_width() - 32.0).max(260.0);
+        let col_w = (ui.available_width() - 16.0).clamp(100.0, 704.0);
         ui.vertical_centered(|ui| {
             ui.set_max_width(col_w);
-            ui.add_space(18.0);
-            if !chapter.title.trim().is_empty() {
-                ui.label(
-                    RichText::new(&chapter.title)
-                        .size(params.font_size * 1.45)
-                        .strong()
-                        .color(params.pal.accent),
-                );
-                ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.set_width(col_w);
+                ui.add_space(14.0);
+                let has_heading = match chapter.blocks.first() {
+                    Some(Block::Heading { text, .. }) => text.trim() == chapter.title.trim(),
+                    _ => false,
+                };
+                if !chapter.title.trim().is_empty() && !has_heading {
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            let title = RichText::new(&chapter.title)
+                                .font(serif_font(params.font_size * 1.42))
+                                .color(params.pal.text);
+                            ui.label(title);
+                        });
+                    ui.add_space(6.0);
+                }
+
+                for (blk_idx, block) in chapter.blocks.iter().enumerate() {
+                    let is_active = active_hit
+                        .is_some_and(|h| h.chapter_index == ch_idx && h.block_index == blk_idx);
+                    let is_match = params.search.is_match(ch_idx, blk_idx);
+                    let block_note = params
+                        .notes
+                        .iter()
+                        .find(|n| n.chapter_index == ch_idx && n.block_index == Some(blk_idx));
+
+                    let resp = render_block(
+                        ui,
+                        ctx,
+                        cache,
+                        BlockRenderCtx {
+                            pal: params.pal,
+                            font_size: params.font_size,
+                            col_w,
+                            ch_idx,
+                            blk_idx,
+                            is_match,
+                            is_active_hit: is_active,
+                            note_color: block_note.map(|n| n.color),
+                        },
+                        block,
+                    );
+                    if let Some(note) = block_note {
+                        if !note.note.trim().is_empty() {
+                            resp.clone().on_hover_text(&note.note);
+                        }
+                    }
+                    if let Some(quote_txt) = block.text() {
+                        resp.context_menu(|ui| {
+                            if ui.button("Anotar / resaltar párrafo").clicked() {
+                                action = Some(ReaderAction::AnnotateBlock {
+                                    chapter_index: ch_idx,
+                                    block_index: blk_idx,
+                                    quote: quote_txt.to_owned(),
+                                });
+                                ui.close_menu();
+                            }
+                        });
+                    }
+
+                    if *params.scroll_to_block == Some(blk_idx) {
+                        ui.scroll_to_rect(resp.rect, Some(Align::Center));
+                        *params.scroll_to_block = None;
+                    }
+                    ui.add_space(2.0);
+                }
+
+                if params.focus_mode {
+                    return;
+                }
+                ui.add_space(16.0);
                 ui.separator();
                 ui.add_space(10.0);
-            }
-
-            for (blk_idx, block) in chapter.blocks.iter().enumerate() {
-                let is_active = active_hit
-                    .is_some_and(|h| h.chapter_index == ch_idx && h.block_index == blk_idx);
-                let is_match = params.search.is_match(ch_idx, blk_idx);
-                let block_note = params
-                    .notes
-                    .iter()
-                    .find(|n| n.chapter_index == ch_idx && n.block_index == Some(blk_idx));
-
-                let resp = render_block(
-                    ui,
-                    ctx,
-                    cache,
-                    BlockRenderCtx {
-                        pal: params.pal,
-                        font_size: params.font_size,
-                        col_w,
-                        ch_idx,
-                        blk_idx,
-                        is_match,
-                        is_active_hit: is_active,
-                        note_color: block_note.map(|n| n.color),
-                    },
-                    block,
-                );
-                if let Some(note) = block_note {
-                    if !note.note.trim().is_empty() {
-                        resp.clone().on_hover_text(&note.note);
-                    }
+                if let Some(next) = chapter_navigation(ui, params.pal, ch_idx, book.chapters.len())
+                {
+                    action = Some(ReaderAction::GoChapter(next));
                 }
-                if let Some(quote_txt) = block.text() {
-                    resp.context_menu(|ui| {
-                        if ui.button("Anotar / resaltar párrafo").clicked() {
-                            action = Some(ReaderAction::AnnotateBlock {
-                                chapter_index: ch_idx,
-                                block_index: blk_idx,
-                                quote: quote_txt.to_owned(),
-                            });
-                            ui.close_menu();
-                        }
-                    });
-                }
-
-                if *params.scroll_to_block == Some(blk_idx) {
-                    ui.scroll_to_rect(resp.rect, Some(Align::Center));
-                    *params.scroll_to_block = None;
-                }
-                ui.add_space(8.0);
-            }
-
-            if params.focus_mode {
-                return;
-            }
-            ui.add_space(16.0);
-            ui.separator();
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let prev = ui.add_enabled(ch_idx > 0, egui::Button::new("« Capítulo anterior"));
-                if prev.clicked() {
-                    action = Some(ReaderAction::GoChapter(ch_idx - 1));
-                }
-                let lbl = format!("Capítulo {} / {}", ch_idx + 1, book.chapters.len());
-                ui.label(RichText::new(lbl).color(params.pal.muted));
-                let next = ui.add_enabled(
-                    ch_idx + 1 < book.chapters.len(),
-                    egui::Button::new("Siguiente capítulo »"),
-                );
-                if next.clicked() {
-                    action = Some(ReaderAction::GoChapter(ch_idx + 1));
-                }
+                ui.add_space(28.0);
             });
-            ui.add_space(28.0);
         });
     });
 
@@ -237,7 +246,7 @@ fn render_block(
                 .fill(fill)
                 .stroke(stroke)
                 .corner_radius(5.0)
-                .inner_margin(egui::Margin::same(8))
+                .inner_margin(egui::Margin::symmetric(8, 4))
                 .show(ui, add)
                 .response;
             if let Some((bar_col, _)) = note_visual {
@@ -266,8 +275,8 @@ fn render_block(
     };
 
     let scale_for_level = |level: u8| match level {
-        1 => 1.60,
-        2 => 1.38,
+        1 => 1.44,
+        2 => 1.28,
         3 => 1.22,
         _ => 1.10,
     };
@@ -278,13 +287,13 @@ fn render_block(
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(text)
-                        .size(rc.font_size * scale_for_level(*level))
-                        .strong(),
+                        .font(serif_font(rc.font_size * scale_for_level(*level)))
+                        .color(rc.pal.text),
                 );
             })
         }
         Block::Paragraph(text) => highlight_frame(ui, bg_for_match, stroke_for_match, &mut |ui| {
-            ui.label(RichText::new(text).size(rc.font_size));
+            ui.label(RichText::new(text).font(serif_font(rc.font_size)));
         }),
         Block::Quote(text) => {
             let fill = if rc.is_match || rc.is_active_hit {
@@ -298,7 +307,7 @@ fn render_block(
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(text).size(rc.font_size).italics())
+                    ui.label(RichText::new(text).font(serif_font(rc.font_size)).italics())
                 })
                 .response;
             let (bar_col, _) = note_visual.unwrap_or((rc.pal.accent, Color32::TRANSPARENT));
@@ -327,7 +336,7 @@ fn render_block(
                         .size(rc.font_size)
                         .color(rc.pal.accent),
                 );
-                ui.label(RichText::new(text).size(rc.font_size));
+                ui.label(RichText::new(text).font(serif_font(rc.font_size)));
             });
         }),
         Block::Separator => ui.separator(),
@@ -342,109 +351,4 @@ fn render_block(
             }
         }
     }
-}
-
-fn render_visual(
-    ui: &mut Ui,
-    cache: &mut PageTextureCache,
-    book: &Book,
-    params: ReaderViewParams<'_>,
-) -> Option<ReaderAction> {
-    if book.visual_pages.is_empty() {
-        ui.centered_and_justified(|ui| {
-            ui.label(
-                RichText::new("Este libro no tiene páginas visuales.").color(params.pal.muted),
-            );
-        });
-        return None;
-    }
-
-    let total = book.visual_pages.len();
-    let pg_idx = params.page_index.min(total - 1);
-    let mut action = None;
-
-    if !params.focus_mode {
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(pg_idx > 0, egui::Button::new("« Anterior"))
-                .clicked()
-            {
-                action = Some(ReaderAction::GoPage(pg_idx - 1));
-            }
-            ui.label(RichText::new(format!("Página {} / {}", pg_idx + 1, total)).strong());
-            if ui
-                .add_enabled(pg_idx + 1 < total, egui::Button::new("Siguiente »"))
-                .clicked()
-            {
-                action = Some(ReaderAction::GoPage(pg_idx + 1));
-            }
-            if total > 1 {
-                let mut page_num = pg_idx + 1;
-                if ui
-                    .add(egui::Slider::new(&mut page_num, 1..=total).show_value(false))
-                    .changed()
-                {
-                    action = Some(ReaderAction::GoPage(page_num - 1));
-                }
-            }
-        });
-        ui.separator();
-    }
-    let dpi = (144.0 * params.zoom).clamp(72.0, 288.0) as u16;
-    let source = &book.visual_pages[pg_idx].source;
-    let avail_w = (ui.available_width() - 24.0).max(160.0);
-
-    let status = cache.request_page(pg_idx, source, dpi);
-    for neighbor in [
-        (pg_idx + 1 < total).then_some(pg_idx + 1),
-        pg_idx.checked_sub(1),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        cache.prefetch_page(neighbor, &book.visual_pages[neighbor].source, dpi);
-    }
-
-    ScrollArea::both()
-        .auto_shrink([false, false])
-        .show(ui, |ui| match status {
-            PageLoadStatus::Ready(tex_id, [w, h]) => {
-                let scale = if params.fit_width {
-                    avail_w / (w.max(1) as f32)
-                } else {
-                    params.zoom
-                };
-                let size = egui::vec2(w as f32 * scale, h as f32 * scale);
-                ui.vertical_centered(|ui| ui.image((tex_id, size)));
-            }
-            PageLoadStatus::Loading => {
-                ui.add_space(48.0);
-                ui.vertical_centered(|ui| {
-                    ui.spinner();
-                    ui.label(
-                        RichText::new(format!("Renderizando página {}...", pg_idx + 1))
-                            .color(params.pal.muted),
-                    );
-                });
-            }
-            PageLoadStatus::Error(err) => {
-                ui.add_space(24.0);
-                egui::Frame::new()
-                    .fill(params.pal.error_bg)
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::same(14))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("No se pudo renderizar la página: {err}"))
-                                .color(params.pal.error_fg)
-                                .strong(),
-                        );
-                        if !book.chapters.is_empty() && ui.button("Ver texto extraído").clicked() {
-                            action = Some(ReaderAction::SwitchToReflow);
-                        }
-                    });
-            }
-        });
-
-    action
 }

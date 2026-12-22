@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="OmniBookTheme" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#16120F</item>
+        <item name="android:statusBarColor">#16120F</item>
+        <item name="android:navigationBarColor">#1F1914</item>
+    </style>
+</resources>

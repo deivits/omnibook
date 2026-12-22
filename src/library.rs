@@ -138,18 +138,13 @@ impl Default for LibraryState {
     }
 }
 
+pub use crate::android_bridge::default_state_path_from_env;
+
 pub fn default_state_path() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
-        return PathBuf::from(xdg).join("omnibook").join("state.json");
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("omnibook")
-            .join("state.json");
-    }
-    PathBuf::from("omnibook").join("state.json")
+    let d = std::env::var_os("OMNIBOOK_DATA_DIR").map(PathBuf::from);
+    let x = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let h = std::env::var_os("HOME").map(PathBuf::from);
+    default_state_path_from_env(d.as_deref(), x.as_deref(), h.as_deref())
 }
 
 /// Directory where extracted book cover PNG thumbnails are persisted.

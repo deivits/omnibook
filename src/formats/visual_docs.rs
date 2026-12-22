@@ -63,6 +63,8 @@ pub fn load_pdf_fast(path: &Path) -> Result<Book, BookError> {
     let (meta_title, author, info_pages) = summary.unwrap_or((None, None, 0));
     let page_count = if info_pages > 0 {
         info_pages
+    } else if let Some(n) = crate::android_bridge::pdf_page_count(path) {
+        n
     } else {
         let data = std::fs::read(path).map_err(|source| BookError::Io {
             path: path.to_path_buf(),
@@ -123,6 +125,8 @@ pub fn load_pdf(path: &Path, data: &[u8]) -> Result<Book, BookError> {
     let (meta_title, author, info_pages) = read_pdfinfo_summary(path).unwrap_or((None, None, 0));
     let page_count = if info_pages > 0 {
         info_pages
+    } else if let Some(n) = crate::android_bridge::pdf_page_count(path) {
+        n
     } else {
         count_pdf_pages_native(data)
     };
@@ -143,7 +147,9 @@ pub fn load_pdf(path: &Path, data: &[u8]) -> Result<Book, BookError> {
     if chapters.is_empty() && visual_pages.is_empty() {
         return Err(BookError::EmptyDocument { format: "PDF" });
     }
-    let preferred_view = if find_tool("pdftoppm") && !visual_pages.is_empty() {
+    let preferred_view = if (find_tool("pdftoppm") || crate::android_bridge::is_available())
+        && !visual_pages.is_empty()
+    {
         ViewMode::VisualPages
     } else {
         ViewMode::ReflowText

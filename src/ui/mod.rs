@@ -2,13 +2,21 @@ mod app_actions;
 pub mod book_cover_art;
 pub mod bookshelf_3d;
 mod bookshelf_card;
+mod controls;
+mod feedback;
 mod file_import;
 pub mod home_sections;
 mod home_settings;
 pub mod home_sidebar;
+mod library_actions;
+mod library_mobile;
+pub mod mobile_layout;
 pub mod page_cache;
 pub mod page_flip;
 pub mod paginator;
+mod reader_controls;
+mod reader_options;
+mod reader_search;
 pub mod reader_view;
 pub mod sidebar;
 pub mod study_panel;
@@ -26,12 +34,16 @@ use crate::covers::{cover_cache_path, load_cached_cover_png, CoverWorker};
 use crate::library::{cover_cache_dir, LibraryState, ReaderTheme};
 use crate::model::{Book, ViewMode};
 use crate::study::NoteColor;
-use crate::ui::bookshelf_3d::{render_bookshelf_home, HomeViewState, ShelfAction};
+use crate::ui::bookshelf_3d::{render_bookshelf_home, HomeViewState};
 use crate::ui::file_import::ImportBatch;
 use crate::ui::home_sidebar::{render_home_sidebar, HomeSection};
+use crate::ui::mobile_layout::{
+    default_reader_view_mode, render_mobile_bottom_nav, render_mobile_top_spacer, SafeInsets,
+    ViewportClass,
+};
 use crate::ui::page_cache::{PageTextureCache, MAX_CACHED_COVERS};
 use crate::ui::reader_view::{render_reader_view, ReaderAction, ReaderViewParams};
-use crate::ui::sidebar::{render_sidebar, SidebarAction, SidebarContext, SidebarTab};
+use crate::ui::sidebar::SidebarTab;
 use crate::ui::study_panel::NoteComposerState;
 use crate::ui::theme::{apply_theme, install_editorial_fonts, palette};
 pub use crate::ui::toolbar::SearchState;
@@ -58,6 +70,9 @@ pub struct OmniBookApp {
     pub virtual_book: VirtualBookState,
     pub fit_width: bool,
     focus_mode: bool,
+    options_open: bool,
+    removal: Option<library_actions::Removal>,
+    open_location: Option<(usize, usize, Option<usize>)>,
     pub status_error: Option<String>,
     pub status_info: Option<String>,
     pub status_warnings: Vec<String>,
@@ -76,6 +91,9 @@ pub struct OmniBookApp {
     pub(crate) pending_import_rx: Option<Receiver<Result<ImportBatch, String>>>,
     pub(crate) scroll_to_top: bool,
     pub(crate) scroll_to_block: Option<usize>,
+    pub(crate) last_viewport: ViewportClass,
+    pub(crate) safe_insets: SafeInsets,
+    pub(crate) last_android_poll: Option<std::time::Instant>,
     applied_theme: Option<ReaderTheme>,
 }
 
@@ -131,6 +149,9 @@ impl OmniBookApp {
             virtual_book: VirtualBookState::new(),
             fit_width: true,
             focus_mode: false,
+            options_open: false,
+            removal: None,
+            open_location: None,
             status_error: None,
             status_info: None,
             status_warnings: Vec::new(),
@@ -149,6 +170,9 @@ impl OmniBookApp {
             pending_import_rx: None,
             scroll_to_top: false,
             scroll_to_block: None,
+            last_viewport: ViewportClass::Desktop,
+            safe_insets: SafeInsets::from_env(),
+            last_android_poll: None,
             applied_theme: Some(theme),
         };
         if let Some(path) = initial_file {
@@ -160,7 +184,11 @@ impl OmniBookApp {
     /// Schedules opening `path` on the background loader without blocking the UI thread.
     pub fn open_book_path(&mut self, path: &Path) {
         self.page_cache.clear_book_textures();
-        self.search.clear();
+        self.search.dismiss();
+        self.sidebar_open = false;
+        self.options_open = false;
+        self.removal = None;
+        self.open_location = None;
         self.note_composer.close();
         self.goto_page_input.clear();
         self.status_error = None;
@@ -182,7 +210,7 @@ impl OmniBookApp {
     pub(crate) fn apply_loaded_book(&mut self, book: Book) {
         self.loading_book_name = None;
         self.page_cache.clear_book_textures();
-        self.search.clear();
+        self.search.dismiss();
         self.status_error = None;
         self.status_warnings = book.warnings.clone();
         self.book_word_count = book.total_words();
@@ -192,6 +220,8 @@ impl OmniBookApp {
             book.display_title(),
             book.format.extension(),
         );
+        let target = self.open_location.take();
+        let (saved_ch, saved_pg, block) = target.unwrap_or((saved_ch, saved_pg, None));
         self.chapter_index = if book.chapters.is_empty() {
             0
         } else {
@@ -202,7 +232,10 @@ impl OmniBookApp {
         } else {
             saved_pg
         };
-        self.view_mode = ViewMode::VirtualBook;
+        self.view_mode = default_reader_view_mode(self.last_viewport, &book);
+        if self.last_viewport.is_compact() {
+            self.fit_width = true;
+        }
         self.screen = AppScreen::Reader;
         self.virtual_book.reset_for_book(self.page_index);
 
@@ -216,79 +249,97 @@ impl OmniBookApp {
 
         self.book = Some(book);
         self.scroll_to_top = true;
-        self.scroll_to_block = None;
-        let _ = self.library.save_default();
+        self.scroll_to_block = block;
+        if self.view_mode == ViewMode::VirtualBook
+            && self
+                .book
+                .as_ref()
+                .is_some_and(|b| !VirtualBookState::uses_visual_spreads(b))
+        {
+            if let Some(index) = block {
+                self.virtual_book.sync_to_block(self.chapter_index, index);
+            } else if self.page_index == 0 && (self.chapter_index > 0 || target.is_some()) {
+                self.virtual_book.sync_to_chapter(self.chapter_index);
+            }
+        }
+        self.sync_position();
     }
 }
 
 impl eframe::App for OmniBookApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let pal = palette(self.library.theme);
         if self.applied_theme != Some(self.library.theme) {
             apply_theme(ctx, self.library.theme);
+            crate::android_bridge::set_system_bars(pal.dark_mode);
             self.applied_theme = Some(self.library.theme);
         }
-        let pal = palette(self.library.theme);
 
+        self.last_viewport = ViewportClass::from_screen(ctx);
+        self.poll_android_incoming();
         self.poll_file_picker();
         self.poll_book_loader();
         self.poll_covers(ctx);
         let _ = self.page_cache.poll_rendered(ctx);
 
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.clone())
-                .collect()
-        });
-        if !dropped.is_empty() {
-            self.spawn_dropped_import(ctx, dropped, self.screen == AppScreen::Reader);
-        }
-
+        self.poll_dropped_files(ctx);
         self.handle_shortcuts(ctx);
+        self.confirm_removal(ctx, pal);
         let mut home_nav_action = None;
         if self.screen == AppScreen::Home {
-            render_home_sidebar(
-                ctx,
-                pal,
-                &mut self.home_section,
-                &mut self.active_collection,
-                &mut home_nav_action,
-            );
-        } else if !self.focus_mode {
-            self.render_toolbar(ctx, pal);
+            if self.last_viewport.is_compact() {
+                render_mobile_top_spacer(ctx, pal, self.safe_insets.top);
+                render_mobile_bottom_nav(
+                    ctx,
+                    pal,
+                    self.safe_insets,
+                    &mut self.home_section,
+                    &mut self.active_collection,
+                );
+            } else {
+                render_home_sidebar(
+                    ctx,
+                    pal,
+                    &mut self.home_section,
+                    &mut self.active_collection,
+                    &mut home_nav_action,
+                );
+            }
+        } else {
+            let inline_back = self.sidebar_open
+                && self.last_viewport.is_compact()
+                && controls::short_landscape(ctx);
+            if self.focus_mode || self.opening_failed() || inline_back {
+                if self.last_viewport.is_compact() {
+                    render_mobile_top_spacer(ctx, pal, self.safe_insets.top);
+                }
+            } else {
+                self.render_toolbar(ctx, pal);
+            }
+            if self.last_viewport.is_compact() && self.safe_insets.bottom > 0. {
+                egui::TopBottomPanel::bottom("reader_safe_bottom")
+                    .frame(egui::Frame::NONE.fill(pal.bg))
+                    .exact_height(self.safe_insets.bottom)
+                    .show(ctx, |_| {});
+            }
+            if self.options_open && !self.focus_mode {
+                self.reader_options(ctx, pal);
+            }
         }
 
+        self.feedback(ctx, pal);
         if self.screen == AppScreen::Reader && self.sidebar_open && !self.focus_mode {
-            let side_action = render_sidebar(
-                ctx,
-                SidebarContext {
-                    pal,
-                    tab: &mut self.sidebar_tab,
-                    book: self.book.as_ref(),
-                    word_count: self.book_word_count,
-                    view_mode: self.view_mode,
-                    chapter_index: self.chapter_index,
-                    page_index: self.page_index,
-                    goto_page_input: &mut self.goto_page_input,
-                    library: &self.library,
-                    note_composer: &mut self.note_composer,
-                },
-            );
-            match side_action {
-                Some(SidebarAction::SelectChapter(idx)) => self.set_chapter(idx),
-                Some(SidebarAction::SelectPage(idx)) => self.set_page(idx),
-                Some(SidebarAction::Study(study_act)) => self.handle_study_action(ctx, study_act),
-                Some(SidebarAction::OpenRecent(path)) => self.open_book_path(&path),
-                None => {}
+            self.reader_panel(ctx, pal);
+            if self.last_viewport.is_compact() {
+                return;
             }
         }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::central_panel(&ctx.style()).fill(pal.bg))
             .show(ctx, |ui| {
-                if !self.focus_mode {
-                    self.render_banners(ui, pal);
+                if self.opening_failed() {
+                    return self.failure_view(ui, pal);
                 }
                 if self.screen == AppScreen::Home {
                     let body_act = render_bookshelf_home(
@@ -305,33 +356,8 @@ impl eframe::App for OmniBookApp {
                             pending_covers: &self.pending_covers,
                         },
                     );
-                    match home_nav_action.or(body_act) {
-                        Some(ShelfAction::LoadBooks) => self.spawn_file_picker(ctx, false),
-                        Some(ShelfAction::LoadFolder) => self.spawn_folder_picker(ctx),
-                        Some(ShelfAction::OpenBook(path)) => self.open_book_path(&path),
-                        Some(ShelfAction::OpenBookAt {
-                            path,
-                            chapter_index,
-                            page_index,
-                        }) => {
-                            self.library
-                                .update_position(&path, chapter_index, page_index);
-                            self.open_book_path(&path);
-                        }
-                        Some(ShelfAction::RemoveBook(path)) if self.library.remove_book(&path) => {
-                            self.page_cache.remove_cover(&path.to_string_lossy());
-                            let _ =
-                                std::fs::remove_file(cover_cache_path(&cover_cache_dir(), &path));
-                            let _ = self.library.save_default();
-                        }
-                        Some(ShelfAction::ThemeChanged(new_theme)) => {
-                            self.library.theme = new_theme;
-                            let _ = self.library.save_default();
-                        }
-                        Some(ShelfAction::SettingsChanged) => {
-                            let _ = self.library.save_default();
-                        }
-                        Some(ShelfAction::RemoveBook(_)) | None => {}
+                    if let Some(action) = home_nav_action.or(body_act) {
+                        self.handle_home(ctx, action);
                     }
                     return;
                 }
@@ -367,6 +393,13 @@ impl eframe::App for OmniBookApp {
                 match action {
                     Some(ReaderAction::GoChapter(idx)) => self.set_chapter(idx),
                     Some(ReaderAction::GoPage(idx)) => self.set_page(idx),
+                    Some(ReaderAction::SetZoom(z)) => {
+                        self.library.zoom = z;
+                        if z == 1. {
+                            self.fit_width = true;
+                        }
+                    }
+                    Some(ReaderAction::ToggleFocus) => self.focus_mode = !self.focus_mode,
                     Some(ReaderAction::SwitchToReflow) => self.view_mode = ViewMode::ReflowText,
                     Some(ReaderAction::AnnotateBlock {
                         chapter_index,
